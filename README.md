@@ -3,9 +3,11 @@
 A native Android client for Agrent, talking to the **same** `app.agrent.bg` API
 the iOS app uses. No web code is reused and none is touched.
 
-This repo currently contains a **plan, not code**. The reasoning is in
-[docs/backend-contract.md](docs/backend-contract.md); everything below was read
-from the server source at `RodnaPamet/agri-saas`, not assumed.
+**718 lines of Kotlin, 11 files. Written on Linux and never compiled** — expect
+to fix a few small things in Android Studio on the first build. The wire shapes
+were taken from the iOS client's *confirmed* models rather than re-derived, so
+the decode bugs it already paid for are not repeated here. The reasoning is in
+[docs/backend-contract.md](docs/backend-contract.md).
 
 ---
 
@@ -32,6 +34,16 @@ No scheme restriction, no platform branch, no `https`-only rule. So:
 ```
 NATIVE_AUTH_REDIRECT_ALLOWLIST=bg.agrent.app://auth/callback,bg.agrent.android://auth/callback
 ```
+
+**This is DONE (2026-09-20).** The value was appended on the VM, the `app`
+container **recreated** (not restarted), and both controls run against the live
+endpoint:
+
+| redirect | result | |
+|---|---|---|
+| `bg.agrent.android://auth/callback` | **307** | newly allowed |
+| `bg.agrent.app://auth/callback` | **307** | iOS unaffected |
+| `bg.evil.attacker://auth/callback` | **400** | still refused — proves enforcing, not disabled |
 
 **Deploying that variable has a trap the iOS work already hit:** `env_file` is
 read at container CREATION, so `docker restart` applies nothing. The container
@@ -141,8 +153,8 @@ iOS repo's history records two decode bugs found exactly that way.
 |---|---|
 | backend | ready — `agri-saas` main, #1032 merged 2026-09-20 |
 | iOS redirect allowlist | set on the VM |
-| Android redirect allowlist | **not yet appended** — one env var, container recreate |
-| this app | plan only, no code |
+| Android redirect allowlist | **done** — `bg.agrent.android://auth/callback`, verified both ways |
+| this app | auth + journal slice written, **never compiled** |
 
-Next: decide the Android redirect scheme, append it to the allowlist, then
-write the auth + journal slice against it.
+Next: open in Android Studio, `./gradlew assembleDebug`, fix what the compiler
+finds, and run the flow on a device. Everything the app talks to is live.
