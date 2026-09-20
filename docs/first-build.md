@@ -54,26 +54,40 @@ That `latest` rename is not cosmetic — `sdkmanager` fails with an unhelpful
 export ANDROID_HOME="$HOME/Android/Sdk"
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
 
-yes | sdkmanager --licenses            # blocks the build until accepted
 sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 ```
+
+**`sdkmanager --licenses` is obsolete** on current tools (1.0.16261425+): it
+answers `The --licenses option is no longer needed.` and does nothing. Licences
+are accepted as part of the install. Older guides still tell you to run it.
 
 Put the two `export` lines in `~/.bashrc` — Gradle reads `ANDROID_HOME`, and a
 missing value produces `SDK location not found`, which reads like a project
 fault rather than a shell one.
 
-## 3. Gradle wrapper — MISSING from this repo
+## 3. Gradle wrapper — now committed
 
-The repo has `build.gradle.kts` and `settings.gradle.kts` but **no `gradlew`**.
-Generate it once:
+This section is kept for the reasoning; the wrapper itself is in the repo as of
+2026-09-20, so you can skip to step 4.
 
 ```bash
-# Ubuntu's apt gradle is far too old for AGP 8.7. Fetch a current one:
+# Ubuntu's apt gradle is far too old for AGP 8.7. Fetch a compatible one —
+# NOT the latest. Gradle's "current" is 9.x, and AGP 8.7.2 targets the 8.x
+# line; 8.9 is its minimum and 8.10.2 is what this repo's wrapper pins.
 cd /tmp && curl -LO https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
 unzip -q gradle-8.10.2-bin.zip
 cd /home/iveaghlow/agrent-android
 /tmp/gradle-8.10.2/bin/gradle wrapper --gradle-version 8.10.2
-git add gradlew gradlew.bat gradle/ && git commit -m "build: add the Gradle wrapper"
+```
+
+**Already done — the wrapper is committed.** `./gradlew` now pins 8.10.2 for
+everyone and no system Gradle is needed.
+
+You also need `local.properties` pointing at your SDK (gitignored, because it
+is machine-specific):
+
+```bash
+echo "sdk.dir=$HOME/Android/Sdk" > local.properties
 ```
 
 After this the system Gradle is no longer needed — `./gradlew` pins the version
