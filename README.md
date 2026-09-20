@@ -3,8 +3,9 @@
 A native Android client for Agrent, talking to the **same** `app.agrent.bg` API
 the iOS app uses. No web code is reused and none is touched.
 
-**718 lines of Kotlin, 11 files. Written on Linux and never compiled** — expect
-to fix a few small things in Android Studio on the first build. The wire shapes
+**718 lines of Kotlin, 11 files. COMPILES** — `./gradlew assembleDebug`
+produces an 11 MB `app-debug.apk` on Ubuntu 24.04 with JDK 17. Three fixes were
+needed to get there; see the git history. It has not yet been RUN on a device. The wire shapes
 were taken from the iOS client's *confirmed* models rather than re-derived, so
 the decode bugs it already paid for are not repeated here. The reasoning is in
 [docs/backend-contract.md](docs/backend-contract.md).
@@ -154,7 +155,8 @@ iOS repo's history records two decode bugs found exactly that way.
 | backend | ready — `agri-saas` main, #1032 merged 2026-09-20 |
 | iOS redirect allowlist | set on the VM |
 | Android redirect allowlist | **done** — `bg.agrent.android://auth/callback`, verified both ways |
-| this app | auth + journal slice written, **never compiled** |
+| this app | auth + journal slice, **builds to an APK** |
+| on a device | **not yet run** — this is the next unknown |
 
-Next: open in Android Studio, `./gradlew assembleDebug`, fix what the compiler
-finds, and run the flow on a device. Everything the app talks to is live.
+Next: `adb install -r app/build/outputs/apk/debug/app-debug.apk` on a real
+phone and drive the sign-in. Everything it talks to is live and verified.

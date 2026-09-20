@@ -13,7 +13,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * PKCE authorization-code sign-in against /api/auth/native/*.
+ * PKCE authorization-code sign-in against the /api/auth/native endpoints.
  *
  * Flow: start -> Custom Tab -> system browser redirects to
  * `bg.agrent.android://auth/callback?code=...` -> MainActivity's singleTask

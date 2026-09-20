@@ -7,7 +7,7 @@
         android:name=".AgrentApp"
         android:label="Agrent"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Material3.DayNight.NoActionBar">
+        android:theme="@style/Theme.Agrent">
 
         <activity
             android:name=".MainActivity"
