@@ -1,0 +1,1207 @@
+{
+  "area": "locations",
+  "summary": "Карта tab (Agrent/Locations, about 11.4k Swift lines across 50 files, plus 8 API files, covered by about 30 XCTest files). Contents:\n- the farm's field blocks\n- each block's parcel map in three modes:\n  - precise (default): Apple .hybrid imagery, true outlines and Earth Engine vegetation-index tiles\n  - simplified: bounding boxes coloured sown/fallow\n  - orthophoto: the МЗХ 25 cm orthophoto with physical blocks (ФБ), behind flag agro.orthophoto and TestFlight-only because the licence is pending\n- cadastral-number search across the farm and the national КАИС index, with pending retries\n- «Парцели в блока» / ФБ имоти, and owners\n- the per-parcel screen: outline map, risk, tasks («Текущи» / «Архив»), comments and notes, and an archive of crop seasons/yields, operations and weeds with independent cursor paging and timed-undo deletes\n- parcel nicknames\n- device location with «Намирате се в»\n- asynchronous boundary import (shapefile .zip / KML / KMZ / GeoJSON) with a polled job\niOS uses MapKit only, with no third-party SDK, no tile disk cache and no offline map pack. Offline support is limited to cache-first JSON warmed by OfflinePrefetch. For Android the gating decision is the map SDK and satellite basemap; after that, the work is porting a large pure-logic core (geometry, cadastre query parsing, import state machine, paging, undo) as JVM-tested Kotlin, plus many dated owner rulings and Bulgarian copy. One iOS defect was found: the vegetation-index explainer sheet is never presented.",
+  "features": [
+    {
+      "name": "Blocks list («Карта» tab) and block deep link",
+      "purpose": "Lists the farm's field blocks (Location kind=FIELD) with parcel counts. It is the way into each block's map and the farm-level entry point for boundary import. A notification link opens a block by id from the cached list, so it works offline.",
+      "screens": [
+        "LocationsView («Карта» tab; title from AppSurface.locations.label)",
+        "LocationLinkView (notification deep link to one block, then ParcelMapView)"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/locations?kind=FIELD -> bare JSON array of Location {id,name,description,status,capacityTonnes,createdAt?,updatedAt?,kind?,boundsJson?,_count.parcels,agroRegion?}"
+      ],
+      "rules": [
+        "Cache-first via CachedResource.loadShowingCacheFirst into the on-disk ResponseCache, keyed by user + farm. A refresh does not republish the cached copy.",
+        "Row: block name plus a Plural.bg parcel count from _count.parcels. The spoken label is built from values with A11y.sentence.",
+        "Empty state «Няма блокове». When the user may import, it adds import guidance.",
+        "ScreenAction «Импорт на граници» sits top-right (owner 2026-12-03, #712). It shows only when SpatialImportAccess.offered(user) is true and the list has loaded. The sheet refreshes the list both on onFinished and on dismiss.",
+        "Pull-to-refresh is bounded (PullToRefresh.bounded).",
+        "LocationLinkView finds the block in the cached list, so it opens with no signal. Otherwise: EmptyState «Блокът не е намерен» / «Блокът от известието вече не е в стопанството.»",
+        "Location decoding is tolerant: rows without kind or createdAt still decode and unmodelled fields are ignored, but reversed boundsJson corners throw at decode.",
+        "Failure shows ErrorState with Bulgarian UserMessage text and a retry."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/LocationsView.swift",
+        "Agrent/Locations/LocationsStore.swift",
+        "Agrent/Locations/LocationLinkView.swift",
+        "Agrent/API/LocationsAPI.swift",
+        "Agrent/API/LocationModels.swift"
+      ],
+      "iosTests": [
+        "Tests/CacheFirstTests.swift",
+        "Tests/LocationGeometryTests.swift (testLocationListIsABareArrayAndIgnoresUnmodelledFields, testALocationRowMissingKindAndCreatedAtStillDecodes, testReversedBoundsAreRejectedAtDecode)",
+        "Tests/RouteContractTests.swift",
+        "Tests/PathEncodingTests.swift",
+        "Tests/ActiveFarmTests.swift",
+        "Tests/FixtureSeamTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI List / NavigationLink / .refreshable",
+        "AccessibilityNotification"
+      ],
+      "androidApproach": "A Compose LazyColumn screen over a ViewModel exposing StateFlow<LoadState<List<Location>>>. The repository is a two-emission Flow (cache, then network) over the shared per-user+farm disk cache, never an OkHttp Cache. Use PullToRefreshBox with a bounded timeout. The deep link is a Navigation-Compose route location/{id} resolved against the cached list. The import action goes in the TopAppBar, gated by the same SpatialImportAccess function ported as pure Kotlin.",
+      "size": "S",
+      "dependsOn": [
+        "Core API client + ClientHeader stamping",
+        "ResponseCache (user+farm scoped) + SessionReset",
+        "CurrentUser / role store",
+        "Spatial boundary import"
+      ],
+      "roleOrFlagGating": "Every role reaches the list. The import action is hidden for MECHANISATOR and when !mayWrite; mayWrite fails open while the role is unknown. Today a MECHANISATOR's app is one screen with no Карта."
+    },
+    {
+      "name": "Block parcel map screen (ParcelMapView hub)",
+      "purpose": "One block's map plus its parcel list. It is the hub for the three map modes, index layers, weather, number search, boundary import, rename, the device-location and target buttons, and navigation into each parcel's screen.",
+      "screens": [
+        "ParcelMapView",
+        "ParcelChooser sheet («Кой парцел?»)",
+        "ParcelRenameSheet",
+        "Weather sheet at the visible map centre (Weather area)",
+        "SpatialImportView sheet (this block fixed)",
+        "FieldCadastreView pushed for a physical block (ФБ)"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/locations/{id}/parcels -> {locationId, bounds:[minLon,minLat,maxLon,maxLat]|null, parcels:[Parcel{id,name,displayName?,cropType?,areaHa:Double,geometry?:{type,coordinates},soilType?,cadastralId?,ekatte?,hasActiveLease,absentFromImportAt?}]}",
+        "PATCH /api/t/{tenantSlug}/locations/{id}/parcels/{parcelId} {displayName: String|null} (rename; null clears, #667) or {cropType}"
+      ],
+      "rules": [
+        "One toolbar button cycles the mode, and its label names the NEXT mode. The mode is stored in @AppStorage key 'locations.parcelMapMode'. Default is precise (owner ruling). Orthophoto joins the cycle only while flag agro.orthophoto is on.",
+        "Toolbar «Времето» opens a WeatherKit sheet at the map's visible centre (#551/#642). The wind/cloud/pressure layers (Open-Meteo, owner 2026-11-07) belong to the Weather area. The slider plays at 500 ms per hour, and lockForOverlay keeps the map flat and north-up within 2,500 km.",
+        "The ☰ menu offers «Импорт на граници» into this block, gated by SpatialImportAccess.",
+        "A magnifier at the map's top-right opens CadastreSearchBar above the map.",
+        "Overlay controls: wind toggle, MapLocationButton and ParcelTargetButton bottom-trailing; orthophoto «i» popover and StandingInLabel top-leading. Every control is a solid mapDisc() disc of at least 44pt.",
+        "The legend appears only in simplified mode, its swatch at the same opacity as the map. Index chips appear only in precise mode.",
+        "List rows show: the title (nickname, else number), the number when a nickname exists, the crop via CommodityName, the area via Area(hectares:).text, «под аренда» when hasActiveLease, «извън последния импорт» in Palette.warning when absentFromImportAt is set (#1135), and a «без очертание» icon when !isDrawable. A RefusalNote counts the parcels without outlines.",
+        "List height is min(@ScaledMetric 260, 520).",
+        "Swipe «Преименувай» only when mayWrite.",
+        "Tapping a row or the map pushes .parcelHistory(parcelID, parcelName, recordIn: ParcelInBlock) for every role.",
+        "ParcelsStore is cache-first. When the first read times out and nothing is cached, it retries once quietly after 3 s (owner 2026-12-08, #747). applyNickname patches the parcel in place.",
+        "Index acquisition line: «Картата е заснета на {BgDate.dayMonth} · преди N дни». It turns warning-coloured past Staleness.satellitePass (10 days). With no date: «Датата на заснемане е неизвестна.»",
+        "iOS defect: the lightbulb sets `explaining`, but no .sheet binds it, so IndexExplainerView is never shown. The only sheets are importing, weatherAt, blockShown, choosing and renaming."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/ParcelMapView.swift",
+        "Agrent/Locations/LocationsStore.swift",
+        "Agrent/Locations/ParcelMapMode.swift",
+        "Agrent/Locations/ParcelChooser.swift",
+        "Agrent/Locations/ParcelTargetButton.swift",
+        "Agrent/Locations/MapLocationButton.swift",
+        "Agrent/Locations/ParcelRenameSheet.swift",
+        "Agrent/API/LocationsAPI.swift",
+        "Agrent/Tabs/AppRoute.swift"
+      ],
+      "iosTests": [
+        "Tests/ParcelFocusTests.swift (ParcelMapMode)",
+        "Tests/BlockCadastreTests.swift (ParcelsStore)",
+        "Tests/ParcelNicknameTests.swift",
+        "Tests/SatelliteParcelMapStyleTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI NavigationStack / toolbar / .sheet / .popover / swipeActions",
+        "@AppStorage, @ScaledMetric",
+        "AccessibilityNotification.Announcement",
+        "WeatherKit (weather sheet)"
+      ],
+      "androidApproach": "A Compose screen with the map composable on top and a LazyColumn below; a BottomSheetScaffold is an option if the owner accepts the change. Keep the mode in DataStore. The mode cycle is a TopAppBar action whose contentDescription names the next mode. Overlay buttons are 48dp solid discs. Rename uses SwipeToDismissBox or a long-press menu. Chooser, rename, import and weather open as ModalBottomSheet. Wire the explainer sheet rather than copying the iOS defect.",
+      "size": "XL",
+      "dependsOn": [
+        "Map engine & overlay stack",
+        "Parcel geometry",
+        "Vegetation index overlay",
+        "Orthophoto + ФБ",
+        "Cadastre number search",
+        "Device location",
+        "Weather area (sheet + wind overlay)",
+        "Spatial boundary import",
+        "Parcel screen (history)"
+      ],
+      "roleOrFlagGating": "Precise and simplified modes are open to everyone. Orthophoto needs flag agro.orthophoto. Rename needs mayWrite. Import needs !MECHANISATOR and mayWrite. The parcel screen opens for every role. National cadastre search and ФБ tap are off for MECHANISATOR (isOperator)."
+    },
+    {
+      "name": "Map engine: overlay stack, camera commands, labels, remount rules (SatelliteParcelMap)",
+      "purpose": "Wraps MKMapView. It draws parcels, index and orthophoto tiles, ФБ outlines, text labels, search results and mechanisator task badges, hit-tests taps, and moves the camera.",
+      "screens": [
+        "Embedded in ParcelMapView",
+        "Embedded in MechanisatorHomeView (with per-parcel task badges, #465)"
+      ],
+      "endpoints": [
+        "Vegetation tile template from the index-tiles response (third-party, unauthenticated)",
+        "GET /api/t/{tenantSlug}/ortho/tiles/{z}/{x}/{y} (authenticated)"
+      ],
+      "rules": [
+        "Layer order:",
+        "  - index tiles at .aboveRoads, alpha 0.7 (matches the web's raster-opacity 0.7)",
+        "  - parcel outlines at .aboveLabels",
+        "  - the orthophoto inserted at index 0 of .aboveLabels, with canReplaceMapContent=true and the base switched to .mutedStandard",
+        "  - ФБ outlines above the photo and under the parcels",
+        "  - search-result ('found') outlines added last, above the parcels",
+        "The precise-mode base is Apple .hybrid with POIs off. Earth Engine index tiles are clipped to the parcels, so imagery must stay underneath: canReplaceMapContent=false for the index overlay.",
+        "The camera moves only through CameraCommand(tick, region): it applies when tick increases. region is honoured only at makeUIView, and a command already present when the view was made is seeded as applied and never replayed. Reduce Motion makes moves instant.",
+        "Camera fallback order: server bounds, then location.boundsJson, then fit the parcels, then .bulgaria (42.73N 25.49E, span 3.6x7.5). Padding x1.25 with a 0.005° floor. MKCoordinateRegion.around is 400 m.",
+        "Remount only when parcels differ BY VALUE (== over every field) or the shape changes. The cached and fresh copies share ids, and Parcel.hash is id-only, so hash- or Set-based diffing misses updates.",
+        "Each sync step (parcels, base, blocks, labels, found, badges, tiles) checks for no-op work first.",
+        "Overlay layers stop drawing beyond a 2,500,000 m camera distance (layerZoomOutLimit).",
+        "Labels are text-only annotations with collisionMode .rectangle. Priority: found .required > parcel .defaultHigh > block .defaultLow. Text is white over a #0A1712 halo, Dynamic Type capped at 26/20.",
+        "Simplified-mode colours (Palette.Map):",
+        "  - sown: fill #3E8E4F, stroke #2C6E3A",
+        "  - fallow: fill #9A9560, stroke #6F6B3E, dashed [7,5]",
+        "  - fill opacity 0.55 (0.92 under Increase Contrast); stroke 2.5 (3.5 under Increase Contrast)",
+        "  - the dash is the colour-independent channel",
+        "Precise-mode outline: systemGreen, width 2 (3.5 under Increase Contrast). The fill is clear while an index layer shows, otherwise green at 0.35.",
+        "Search results ('found'): amber #FFC83D, stroke +0.5, dashed for national-cadastre results and solid for the farm's own. Fill 0.18 (0.3 under Increase Contrast), and none over index tiles.",
+        "ФБ outline: #F2E8A0, 1pt, no fill. Ground tile: #6E6A52.",
+        "onTap == nil removes the tap gesture. The single tap waits for the double tap (zoom) to fail."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/SatelliteParcelMap.swift",
+        "Agrent/Locations/OrthoMapLabel.swift",
+        "Agrent/Design/Palette.swift (Palette.Map)",
+        "Agrent/Mechanisator/MechanisatorHomeView.swift (consumer with badges)"
+      ],
+      "iosTests": [
+        "Tests/LocationGeometryTests.swift (testSameIDsWithChangedContentRemount, testAnIdenticalUpdateDoesNotRemount, testACommandIsObeyedOnceAndNotAgain, testASeededCommandDoesNotReplay, testBoxesAreOnePolygonPerParcelAndOutlinesAreNot)",
+        "Tests/SatelliteParcelMapStyleTests.swift",
+        "Tests/ParcelFocusTests.swift",
+        "Tests/MechanisatorHomeTests.swift"
+      ],
+      "iosPlatformApis": [
+        "MapKit MKMapView via UIViewRepresentable + Coordinator",
+        "MKPolygon / MKMultiPolygon / MKPolygonRenderer / MKMultiPolygonRenderer",
+        "MKTileOverlay / MKTileOverlayRenderer / MKOverlayLevel",
+        "MKAnnotationView collisionMode + displayPriority",
+        "UITapGestureRecognizer (require(toFail:) double tap)",
+        "UIAccessibility.isReduceMotionEnabled, ColorSchemeContrast"
+      ],
+      "androidApproach": "Blocked on the map-SDK decision (openQuestions). Recommended: MapLibre Native Android (AndroidView MapView or maplibre-compose) with a raster satellite basemap. Use one GeoJsonSource each for parcels, found results and ФБ, drawn with FillLayer/LineLayer (lineDasharray for fallow and national results). Index and orthophoto are RasterSource/RasterLayer, labels a SymbolLayer with symbolSortKey/priority, and the order is fixed by inserting layers above/below named ids. The camera is a one-shot command (tick counter in the ViewModel, consumed by LaunchedEffect(tick)) and never re-applied on recomposition. Read Increase Contrast from Settings.Secure high_text_contrast_enabled or offer an in-app toggle. The Google Maps Compose alternative maps Apple hybrid most directly (MapType.HYBRID) with Polygon/TileOverlay z-index.",
+      "size": "XL",
+      "dependsOn": [
+        "Parcel geometry & projection maths",
+        "Design tokens (Palette.Map) port",
+        "Accessibility settings bridge (reduce motion, contrast, font scale)"
+      ],
+      "roleOrFlagGating": "Task badges appear only on the mechanisator home. Orthophoto and ФБ layers need flag agro.orthophoto. ФБ taps are disabled for MECHANISATOR."
+    },
+    {
+      "name": "Parcel geometry, bounds, geodesic area, hit-testing (pure maths)",
+      "purpose": "Decodes GeoJSON MultiPolygon/Polygon, swaps axes in exactly one place, handles holes, computes bounding boxes and camera regions, geodesic area, even-odd containment and the legacy schematic projection.",
+      "screens": [
+        "(no UI; used by every map)"
+      ],
+      "endpoints": [
+        "(none of its own; geometry arrives in /locations/{id}/parcels, cadastre and ortho responses)"
+      ],
+      "rules": [
+        "GeoJSON coordinates are [polygon][ring][point][lon,lat]. Ring 0 is the outline and every further ring is a hole. A Polygon is read as a one-element MultiPolygon.",
+        "There is one lon/lat-to-coordinate function. A vertex fails if !CLLocationCoordinate2DIsValid (NaN or out of range) and is dropped, not spread. A ring left with fewer than 3 points is dropped. isDrawable / hasDrawableRing count points.",
+        "BoundingBox is [minLon,minLat,maxLon,maxLat], read through named fields. Reversed corners throw at decode.",
+        "boundingMapPolygon unions each polygon's projected MKMapRect.",
+        "geodesicArea uses the spherical-excess ring sum (Chamberlain & Duquette, R=6378137), as Turf and PostGIS do. It drives the «Общо» totals.",
+        "areaHa is a JSON number (Double), never a string. 'Sown' is inferred from cropType and is not a server field.",
+        "Hit-tests use even-odd containment, so a point in a hole is outside. The bounding box is only a superset prefilter.",
+        "The owner's real parcel 15655-19 is ONE polygon with 5 rings (4 holes): the canonical hole case. Fixtures must reproduce the shape synthetically, never with real coordinates.",
+        "ParcelProjection (cos(meanLat) correction, uniform scale, centred on the slack axis, y flipped) has no production caller now; only its own definition and doc mentions remain."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/ParcelGeometry+MapKit.swift",
+        "Agrent/Locations/ParcelProjection.swift",
+        "Agrent/API/LocationModels.swift"
+      ],
+      "iosTests": [
+        "Tests/LocationGeometryTests.swift",
+        "Tests/ParcelTapTests.swift (testAPointInAHoleMisses, testTheBoundingBoxIsASupersetNotTheAnswer)",
+        "Tests/ParcelProjectionTests.swift",
+        "Tests/CadastrePartialSearchTests.swift (geodesicArea)",
+        "Tests/DecoderToleranceTests.swift",
+        "Tests/VegetationIndexTests.swift"
+      ],
+      "iosPlatformApis": [
+        "CoreLocation CLLocationCoordinate2D / CLLocationCoordinate2DIsValid",
+        "MapKit MKMapPoint / MKMapRect",
+        "CoreGraphics CGPath.contains(using: .evenOdd)"
+      ],
+      "androidApproach": "A pure Kotlin/JVM module with no Android dependencies. Decode with kotlinx.serialization and a custom serializer for List<List<List<List<Double>>>>; keep one toLatLng() function; do even-odd ray casting in Web Mercator space; port the geodesic area formula verbatim. Port the iOS tests one-to-one as JVM unit tests on synthetic Bulgarian-range fixtures, including a 5-ring holed polygon and the axis-swap negative control (testSwappedMappingWouldLeaveBulgaria).",
+      "size": "L",
+      "dependsOn": [],
+      "roleOrFlagGating": "None"
+    },
+    {
+      "name": "Vegetation index overlay (NDVI / NDMI / NDRE / GNDVI / EVI) with legend and explainer",
+      "purpose": "Draws Earth Engine satellite index tiles over a block's parcels in precise mode, with a colour legend, the acquisition date with a staleness warning, and a per-index explanation.",
+      "screens": [
+        "Index chip row + legend in ParcelMapView (precise mode)",
+        "IndexExplainerView (unreachable on iOS: no sheet bound)"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/agro/locations/{locationId}/{ndvi|ndmi|ndre|gndvi|evi}-tiles -> {configured:Bool, tileUrl:String? (XYZ template; Earth Engine mapid that expires, server caches ~6h), date:String?}; index as a PATH segment since agri-saas #1087",
+        "GET <tileUrl with {z}/{x}/{y}> (third-party Earth Engine host; NO auth header; ClientHeader stamped; 15 s timeout; non-2xx -> error)"
+      ],
+      "rules": [
+        "configured:false hides the controls. It is not a failure.",
+        "Index tiles are never written to disk. The client treats the tileUrl as stale after 1 h and refetches when the map appears. Only the latest selection may publish (race guard).",
+        "Chips: «Без слой» plus the five indices, each 44pt tall, in a horizontal scroll.",
+        "Colour ramps copied verbatim from the web:",
+        "  - NDVI and EVI: a50026, f46d43, fee08b, a6d96a, 006837",
+        "  - NDMI: ends fee090, abd9e9, 313695",
+        "  - NDRE: 762a83 … 00441b",
+        "  - GNDVI: ffffe5 … 004529",
+        "Legend ends read «Сухо» / «Влажно» for NDMI and «Ниска» / «Висока» for the others.",
+        "Tiles draw at alpha 0.7. Parcel fill is cleared while an index shows, and found fills are suppressed over it.",
+        "The acquisition date is always shown («Картата е заснета на …»). The warning colour applies past Staleness.satellitePass = 10 days.",
+        "Each index has a Bulgarian explanation and detail text in VegetationIndex.swift, plus shared notes."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/SatelliteIndexStore.swift",
+        "Agrent/API/VegetationIndex.swift",
+        "Agrent/Locations/IndexExplainerView.swift",
+        "Agrent/Core/NoURLCache.swift",
+        "Agrent/Trends/TrendsModels.swift (Staleness.satellitePass)"
+      ],
+      "iosTests": [
+        "Tests/VegetationIndexTests.swift",
+        "Tests/NoURLCacheTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "MKTileOverlay subclass NoURLCache.TileOverlay (URLSession with urlCache=nil)"
+      ],
+      "androidApproach": "A RasterSource (MapLibre) or TileOverlay/TileProvider (Google) fed by a dedicated OkHttp client: cache=null, ClientHeader interceptor, NO auth interceptor, 15 s timeout. Keep the index-tiles response in ViewModel memory with fetchedAt and refetch after 1 h or on resume. Draw the legend as a Compose Canvas gradient. Show the explainer as a ModalBottomSheet; this is a deliberate iOS divergence to record in PARITY.",
+      "size": "M",
+      "dependsOn": [
+        "Map engine & overlay stack",
+        "NoURLCache/ClientHeader network layer"
+      ],
+      "roleOrFlagGating": "Server-driven: configured:false hides it. Precise mode only. Open to every role."
+    },
+    {
+      "name": "Orthophoto mode with physical blocks (ФБ), labels and coverage",
+      "purpose": "Shows the МЗХ 25 cm orthophoto as the basemap, with physical-block (ФБ) outlines and labels, the flight date and attribution. Tapping a ФБ opens its cadastral имоти.",
+      "screens": [
+        "ParcelMapView in orthophoto mode",
+        "«i» popover (source, attribution)",
+        "FieldCadastreView for a ФБ («ФБ {id}», #747)"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/ortho/tiles/{z}/{x}/{y} (authenticated + stamped; zoom 10-19, server clamps, agri-saas #2425)",
+        "GET /api/t/{tenantSlug}/ortho/coverage?bbox=minLon,minLat,maxLon,maxLat (%.5f, en_US_POSIX) -> {year, flightDate, attribution}",
+        "GET /api/t/{tenantSlug}/ortho/blocks?bbox=... -> GeoJSON FeatureCollection (lenient) + {truncated, year}; feature props PHBIDENT/USAGEBUL",
+        "GET /api/t/{tenantSlug}/ortho/blocks/search?q=<ФБ prefix> -> {blocks, truncated, unavailable, invalid} (#3424)"
+      ],
+      "rules": [
+        "Behind flag agro.orthophoto. МЗХ has not granted the licence yet: TestFlight only, App Store once МЗХ agrees.",
+        "Every request goes through agri-saas, because the МЗХ GeoServer is HTTP-only and the owner refused an ATS exception.",
+        "A 404/501, or a no-network URLError (notConnected, connectionLost, cannotFindHost, cannotConnectToHost, dataNotAllowed, internationalRoamingOff), returns a permanent olive ground tile (256² PNG, #6E6A52). Any other error is thrown so MapKit retries.",
+        "Coverage is read once per farm. The flight date follows the camera (#719). Footer: «Ортофото: МЗХ, заснемане {date}»; the server's own «Ортофото:» prefix is stripped so it is not said twice.",
+        "Blocks load only when the span is ≤ 0.12° (blocksSpan; farmSpan is 0.3°), otherwise tooFarOut. A newer request cancels the older one. truncated is shown. Footer: «Физически блокове (ФБ): {year}» (#569).",
+        "ФБ labels are accessibility-activatable: VoiceOver «Физически блок {id}», and activating one opens the ФБ имоти (#747).",
+        "Each OrthoBlock is {id, usage, polygons}, from MultiPolygon or Polygon. labelPoint is the centre of the largest polygon's bounding box."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/OrthophotoTileOverlay.swift",
+        "Agrent/Locations/OrthophotoStore.swift",
+        "Agrent/Locations/OrthoMapLabel.swift",
+        "Agrent/API/OrthophotoAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/OrthophotoTests.swift (testOnlyAFinalFailureIsGround, testTheFlightDateFollowsTheCamera, testBlocksAreReadOnlyCloseEnough, testTheCoverageIsReadOncePerFarm, testTheServersPrefixIsNotSaidTwice)",
+        "Tests/BlockCadastreTests.swift",
+        "Tests/FixtureSeamTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "MKTileOverlay.loadTile override",
+        "canReplaceMapContent",
+        "UIGraphicsImageRenderer (ground tile)",
+        "SwiftUI .popover"
+      ],
+      "androidApproach": "The tile fetch must carry the bearer token and ClientHeader. With MapLibre, route through a custom OkHttp client (HttpRequestUtil.setOKHttpClient) with tile caching disabled for this source, or serve tiles via a local URL scheme. With Google Maps, write a TileProvider that returns PNG bytes, the ground tile on final failures and NO_TILE never. Build the ground PNG once at startup. Gate on FeatureFlags and keep it out of production tracks until the licence is granted.",
+      "size": "L",
+      "dependsOn": [
+        "Map engine & overlay stack",
+        "Feature flags",
+        "Authenticated API client",
+        "«Парцели в блока» / ФБ имоти"
+      ],
+      "roleOrFlagGating": "Flag agro.orthophoto. Release-channel gated: TestFlight only on iOS until МЗХ licenses it. ФБ tap disabled for MECHANISATOR."
+    },
+    {
+      "name": "Parcel tap, overlap chooser and target/focus walk",
+      "purpose": "Turns a map tap into the parcel(s) under the finger. Several overlapping parcels open a chooser. A target button walks the camera across parcels or search results, with spoken position.",
+      "screens": [
+        "ParcelChooser sheet «Кой парцел?» (detents .height(260)/.medium)",
+        "ParcelTargetButton on the map"
+      ],
+      "endpoints": [
+        "(none)"
+      ],
+      "rules": [
+        "A tap returns EVERY parcel under the finger, smallest first by bounding area, de-duplicated per parcel. One hit opens the parcel screen. Several hits open the chooser; never guess.",
+        "With no parcel hit, the ФБ under the finger is tested and onBlockTap fires (not for MECHANISATOR).",
+        "Chooser identity: the same overlap is the same choice; a different order or a different set is a new one.",
+        "Target walk: ParcelFocus.next steps by id, wraps, skips duplicates, and runs over drawable parcels or over the search results.",
+        "Button labels: «Следващ парцел» / «Центрирай парцела» / «Следващ резултат» / «Центрирай резултата».",
+        "After a move it announces «парцел 2 от 5», then the name, crop and area, at low priority so the speech queues."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/SatelliteParcelMap.swift (Coordinator.handleTap)",
+        "Agrent/Locations/ParcelChooser.swift",
+        "Agrent/Locations/ParcelFocus.swift",
+        "Agrent/Locations/ParcelTargetButton.swift"
+      ],
+      "iosTests": [
+        "Tests/ParcelTapTests.swift",
+        "Tests/ParcelFocusTests.swift",
+        "Tests/LocationGeometryTests.swift (testTheSameOverlapHasTheSameIdentity, testADifferentOrderIsADifferentChoice, testADifferentOverlapIsADifferentChoice)"
+      ],
+      "iosPlatformApis": [
+        "UITapGestureRecognizer",
+        "SwiftUI presentationDetents",
+        "AccessibilityNotification.Announcement (priority .low)"
+      ],
+      "androidApproach": "Use the map click listener, but hit-test in our own Kotlin even-odd code rather than SDK feature queries, so results match iOS exactly, holes included. The chooser is a ModalBottomSheet. Announcements go through View.announceForAccessibility or a polite LiveRegion. The focus walk is pure Kotlin.",
+      "size": "M",
+      "dependsOn": [
+        "Parcel geometry",
+        "Map engine"
+      ],
+      "roleOrFlagGating": "Parcel taps for every role. ФБ fallback tap disabled for MECHANISATOR."
+    },
+    {
+      "name": "Device location and «Намирате се в» (standing-in)",
+      "purpose": "Shows the phone's position on the map, centres on it, and names the parcel the farmer is standing in. The position never leaves the phone.",
+      "screens": [
+        "MapLocationButton on ParcelMapView",
+        "StandingInLabel overlay",
+        "ParcelOutlineMap on the parcel screen (UserAnnotation + standing-in label)"
+      ],
+      "endpoints": [
+        "(none: position is never sent)"
+      ],
+      "rules": [
+        "When-In-Use permission is asked from the map button only, never at launch.",
+        "The button has three states:",
+        "  - notAsked: tapping asks for permission",
+        "  - allowed: tapping centres, framing 400 m around the phone; with no fix yet it announces «Търся местоположението…»",
+        "  - refused: an alert with a «Настройки» button that opens the app's settings",
+        "distanceFilter 3 m, desired accuracy best, usable accuracy ≤ 30 m.",
+        "Viewers are reference-counted with start()/stop(). When the last one leaves, the GPS stops and the fix is forgotten. Sign-out clears it.",
+        "StandingIn picks the smallest parcel containing a fix whose accuracy is ≤ 30 m and shows «Намирате се в «…»». A rough fix shows nothing.",
+        "The position never leaves the phone: PrivacyManifest declares no location, and a source-reading test allows only map files to read it. Note the separate Начало weather feature, which sends a ~5 km-rounded location; that is the Weather area, per the Info.plist string.",
+        "Info.plist NSLocationWhenInUseUsageDescription (project.yml): «Местоположението се показва на картата, за да виждате в кой парцел се намирате. …»"
+      ],
+      "iosFiles": [
+        "Agrent/Locations/DeviceLocation.swift",
+        "Agrent/Locations/MapLocationButton.swift",
+        "Agrent/Locations/StandingIn.swift",
+        "Agrent/Locations/ParcelOutlineMap.swift",
+        "project.yml (NSLocationWhenInUseUsageDescription)"
+      ],
+      "iosTests": [
+        "Tests/DeviceLocationTests.swift",
+        "Tests/PrivacyManifestTests.swift (testTheDeviceLocationNeverLeavesThePhone)",
+        "Tests/SignOutHygieneTests.swift"
+      ],
+      "iosPlatformApis": [
+        "CoreLocation CLLocationManager (requestWhenInUseAuthorization, distanceFilter, desiredAccuracy)",
+        "MKUserLocation / SwiftUI UserAnnotation",
+        "UIApplication.openSettingsURLString",
+        "PrivacyInfo.xcprivacy"
+      ],
+      "androidApproach": "Request ACCESS_FINE_LOCATION and ACCESS_COARSE_LOCATION with rememberLauncherForActivityResult from the button only. If only approximate is granted (Android 12+), treat it as a rough fix: show the dot, no «Намирате се в». Collect location in a lifecycle-aware, reference-counted way (FusedLocationProviderClient if GMS is allowed, otherwise LocationManager). Open settings with Settings.ACTION_APPLICATION_DETAILS_SETTINGS. Add a source-reading test that only the map package imports location APIs, and declare 'location not collected' in the Play Data safety form.",
+      "size": "M",
+      "dependsOn": [
+        "Map engine",
+        "Parcel geometry (containment)",
+        "SessionReset / sign-out hygiene"
+      ],
+      "roleOrFlagGating": "None. Every role, after an OS permission grant."
+    },
+    {
+      "name": "Cadastre number search (farm + national КАИС + ФБ prefix)",
+      "purpose": "Finds parcels by cadastral number or name: first in the farm's own blocks, then in the national cadastre index (exact numbers or a prefix), plus a ФБ-id prefix search. Results are drawn and walkable on the map.",
+      "screens": [
+        "CadastreSearchBar above ParcelMapView",
+        "CadastreSearchRows (result buckets)",
+        "amber 'found' outlines + labels on the map"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/cadastre/parcels/lookup?ids=a,b,c (max 20 per call; CADASTRE_TOO_MANY_IDS) -> {configured, unavailable, features[], notFound[], invalid[], pending[], retryAfterSeconds}",
+        "GET /api/t/{tenantSlug}/cadastre/parcels/search?q=<prefix> (partialMax 50) -> {configured, state: ok|pending|unavailable|noSettlement (unknown=unavailable), features[], truncated, invalid, retryAfterSeconds}",
+        "GET /api/t/{tenantSlug}/ortho/blocks/search?q=<ФБ prefix>",
+        "GET /api/t/{tenantSlug}/locations/{id}/parcels for EVERY block (FarmParcelIndex, cache-first)"
+      ],
+      "rules": [
+        "Whole-number regex: (?<![\\p{L}0-9.])[0-9]{5}(?:(?:\\.[0-9]+){2,}|[.,][0-9]+[.,][0-9]+)(?![\\p{L}0-9]|\\.[0-9]). A comma-decimal number, as a Bulgarian keypad types it, is ONE cadastral number.",
+        "Separators are whitespace, ';' and ','; full-width dots are normalised. ФБ prefixes (^[0-9]{5}-[0-9]*$) keep their dashes (#743); any other dash becomes a dot (#731).",
+        "isCadastralNumber is ^[0-9]{5}\\.[0-9]+\\.[0-9]+$. isCadastralPrefix, isWholeNumber and isMalformedNumber complete the set. Filler words (блок, парцел, имот, нива…) are ignored. fold mirrors agri-saas assistant/place.ts.",
+        "FarmMatcher order: exact cadastral, then name, then nickname. A partial match is used only when there is no exact match and the text is not a whole number. Leading zeros are significant.",
+        "FarmParcelIndex fans out over every block and is ready once each block has answered once. The farm search is matched off the main actor.",
+        "The national check retries 'pending' after clamp(retryAfter ?? 5, 2...30) s, within a 90 s budget.",
+        "CadastreProblem:",
+        "  - offline, from a URLError",
+        "  - notOffered, on 403/404/405/501",
+        "  - unavailable, on 502/503/504",
+        "  - stillLoading",
+        "  - failed(UserMessage)",
+        "«Не е намерен» is said ONLY when the cadastre actually answered.",
+        "Result buckets: invalid, notFound, notInFarm, unchecked, checking, truncated, plus a farmIncomplete flag.",
+        "Results show on the map: farm results solid amber, national results dashed. The target button walks them.",
+        "Online only, never cached. National search is never offered to MECHANISATOR (the server refuses it).",
+        "Typed text lives only in view @State, never @AppStorage.",
+        "Copy (CadastreSearchWords): prompt «№ на парцел»; format hint «Кадастралният номер има вида ЕКАТТЕ.масив.имот.»",
+        "Keyboard: numbersAndPunctuation; a line break separates numbers. The bar becomes a vertical stack at accessibility sizes.",
+        "Feature pieces sharing a upi are joined into one MultiPolygon; the upi is compacted."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/CadastreQuery.swift",
+        "Agrent/Locations/CadastreSearch.swift",
+        "Agrent/Locations/CadastreSearchViews.swift",
+        "Agrent/API/CadastreAPI.swift",
+        "Agrent/API/OrthophotoAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/CadastreSearchTests.swift",
+        "Tests/CadastrePartialSearchTests.swift",
+        "Tests/RouteContractTests.swift",
+        "Tests/FixtureSeamTests.swift"
+      ],
+      "iosPlatformApis": [
+        "Swift Regex / NSRegularExpression (lookbehind)",
+        "@concurrent off-main matching",
+        "UIKeyboardType.numbersAndPunctuation"
+      ],
+      "androidApproach": "Port CadastreQuery as pure Kotlin; java.util.regex supports the lookbehind, and the iOS cases become JVM tests. The store is a coroutine state machine with a bounded pending-retry loop (delay + 90 s withTimeout) and cancel-on-new-query. Do the farm matching on Dispatchers.Default. Use a Compose TextField with KeyboardType.Text or Ascii: Android number pads often cannot type '.' and ',' together, which is a parity trap. Draw results via the 'found' GeoJsonSource.",
+      "size": "XL",
+      "dependsOn": [
+        "Parcel geometry",
+        "Map engine",
+        "Orthophoto (ФБ prefix search)",
+        "Blocks/parcels repositories"
+      ],
+      "roleOrFlagGating": "The farm-only search is open to every role. National and ФБ search are hidden for MECHANISATOR. ФБ search also needs agro.orthophoto."
+    },
+    {
+      "name": "«Парцели в блока» and ФБ имоти (cadastral parcels within a field or physical block)",
+      "purpose": "For one farm parcel or one ФБ, lists and maps the national cadastral имоти inside it. The user selects some to total their area and opens each имот's owners.",
+      "screens": [
+        "FieldCadastreView (title «Парцели в блока», #743; or «ФБ {id}», #747)"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/locations/{id}/parcels/{parcelId}/cadastre -> prefix-answer shape with pending/retryAfterSeconds",
+        "POST /api/t/{tenantSlug}/cadastre/parcels/within {geometry:{type:\"MultiPolygon\",coordinates}, block:<ФБ id>} -> CadastrePrefixAnswer (a READ sent as POST)"
+      ],
+      "rules": [
+        "A SwiftUI Map, 260 high. A tap through MapReader toggles the smallest имот under the finger.",
+        "List header: «Общо», the geodesicArea sum over the selection (or over everything when nothing is selected), «Избрани: n от N», and «Изчисти».",
+        "An «i» on each row opens ParcelOwnersView.",
+        "Pending answers are retried within a 90 s budget. offline / unavailable / notOffered are told apart as in the search.",
+        "Hidden for MECHANISATOR, and for parcels with no settlement. fieldSettlement takes ekatte, else the cadastralId prefix, else the parcel name's 5-digit prefix, matching agri-saas fieldSettlement."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/FieldCadastreView.swift",
+        "Agrent/Locations/CadastreQuery.swift (fieldSettlement)",
+        "Agrent/API/CadastreAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/BlockCadastreTests.swift",
+        "Tests/CadastrePartialSearchTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Map + MapReader (tap-to-coordinate)",
+        "MapPolygon"
+      ],
+      "androidApproach": "Reuse the shared map composable in a static or small mode, with click-to-coordinate plus our own even-odd test. The list is a LazyColumn with checkbox rows that are fully clickable, never tap-gesture-only. Port the area sum from the geometry module.",
+      "size": "M",
+      "dependsOn": [
+        "Parcel geometry (geodesicArea, containment)",
+        "Map engine",
+        "Parcel owners",
+        "Orthophoto (for ФБ entry)"
+      ],
+      "roleOrFlagGating": "Hidden for MECHANISATOR. The ФБ entry also needs agro.orthophoto."
+    },
+    {
+      "name": "Parcel owners (cadastral ownership of an имот)",
+      "purpose": "Shows who owns a cadastral имот: companies by name and ЕИК, private owners as a count only, and the farm's lease if any. Points to the official Имотен регистър.",
+      "screens": [
+        "ParcelOwnersView (sheet or push from the «i» on a FieldCadastreView row)"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/cadastre/parcels/{cadastralId}/owners -> {cadastralId, state: ready|pending|unavailable (lenient), companies:[{name,eik,rightType,subjectKind}], privateOwners:Int, sourceDate, lease:{lessorName,lessorEik,endDate}?, retryAfterSeconds}"
+      ],
+      "rules": [
+        "Owner ruling 2026-12-09 (agri-saas #3474).",
+        "'pending' is retried up to 12 times, pausing max(retryAfterSeconds ?? 5, 1) s.",
+        "Private owners appear only as a count, never by name.",
+        "«Провери в Имотния регистър» copies the upi to the clipboard and opens https://portal.registryagency.bg/.",
+        "Not cached: third-party personal data read directly through APIClient.",
+        "Never for MECHANISATOR."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/ParcelOwners.swift",
+        "Agrent/Locations/ParcelOwnersView.swift"
+      ],
+      "iosTests": [
+        "Tests/ParcelOwnersTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UIPasteboard",
+        "openURL"
+      ],
+      "androidApproach": "A ViewModel with a bounded retry loop. Copy with ClipboardManager, marking the clip sensitive is not needed since it is a public upi, and on Android 13+ rely on the system copy confirmation. Open the portal with an ACTION_VIEW intent or a CustomTabsIntent. Write no disk cache.",
+      "size": "S",
+      "dependsOn": [
+        "«Парцели в блока» / ФБ имоти"
+      ],
+      "roleOrFlagGating": "Hidden for MECHANISATOR."
+    },
+    {
+      "name": "Parcel nickname / rename",
+      "purpose": "Lets a farmer give a field a nickname shown instead of its number. The number stays the field's identity in the ДНЕВНИК.",
+      "screens": [
+        "ParcelRenameSheet (from swipe «Преименувай» on the block map list, and the pencil on the parcel screen header)"
+      ],
+      "endpoints": [
+        "PATCH /api/t/{tenantSlug}/locations/{id}/parcels/{parcelId} {displayName: String|null}"
+      ],
+      "rules": [
+        "Max 120 characters. Empty brings the number back (sends null, #667). A value equal to the current one sends nothing.",
+        "The footer explains that the ДНЕВНИК keeps the number.",
+        "shown() trims, and drops a nickname equal to the number. title gives nickname or number; mapTitle is the dotted form for map labels (#731).",
+        "ParcelsStore.applyNickname updates the cached list in place after success.",
+        "Offered only when mayWrite."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/ParcelRenameSheet.swift",
+        "Agrent/Locations/ParcelNickname.swift",
+        "Agrent/API/LocationsAPI.swift",
+        "Agrent/Locations/LocationsStore.swift"
+      ],
+      "iosTests": [
+        "Tests/ParcelNicknameTests.swift",
+        "Tests/ParcelHistoryTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI sheet / TextField / interactiveDismissDisabled"
+      ],
+      "androidApproach": "A ModalBottomSheet with an OutlinedTextField and a character counter. The PATCH is idempotent by nature (it sets a value), so a retry is safe. Update the in-memory and cached parcel list on success.",
+      "size": "S",
+      "dependsOn": [
+        "Block parcel map screen",
+        "Parcel screen"
+      ],
+      "roleOrFlagGating": "Requires mayWrite."
+    },
+    {
+      "name": "Parcel screen: archive of seasons, operations and weeds with independent paging",
+      "purpose": "One parcel's page: the outline map, risk summary, Задачи and Коментари cards, and three archive cards (Реколти, Дейности, Плевели). Each drills into a list that pages older records independently.",
+      "screens": [
+        "ParcelHistoryView (header nickname over number + rename pencil; ParcelOutlineMap; link «Парцели в блока»; risk section; cards)",
+        "ParcelHistorySectionList (drill-in per section)",
+        "«+» menu"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/agro/parcels/{parcelId}/history?limit=(1...100)&seasonsBefore=<cursor>&operationsBefore=<cursor>&weedsBefore=<cursor> (opaque base64url cursors, percent-encoded) -> {parcel:{id,name,displayName,cropType}, seasons, operations, weeds, three next-cursors}"
+      ],
+      "rules": [
+        "The «+» menu offers season, yield, operation, weeds and task:",
+        "  - season, yield and weeds need mayWrite",
+        "  - operation needs recordIn and mayCreateOperations; it opens TreatmentEntryFlow from the Journal area",
+        "  - task needs recordIn and mayWrite; it opens newTaskComposer",
+        "Each section pages independently. appendOlder de-duplicates by id, and a page with nothing new marks the section exhausted, so a stale cursor cannot restart the list.",
+        "A refresh replaces rather than merges. Older pages are neither cached nor retried. Pull-to-refresh exists only on the summary screen.",
+        "Cards show a count only when the section arrived whole.",
+        "Paging footer states (ParcelHistoryPaging): nothing, spinner, button «Покажи по-стари», end «Няма по-стари записи.», noneShown «Няма повече записи за показване.»",
+        "Lines are joined with « · » via MetaSeparator; the spoken form is built separately and never reads the separator.",
+        "CropSeason: year is the harvest year and is never derived. cropType is free text (CommodityName.freeText). sownAt / harvestedAt are raw strings parsed with BgDate.parseISODay. yieldKgPerDca is a WireDecimal string (#2802).",
+        "Operations: doseValue is WireDecimal?, and a blank \"\" becomes nil (#2316, 2026-11-06). Dose text keeps the precision it arrived with, no padding. title, productName and doseUnit treat \"\" as not recorded.",
+        "Operation labels: Сеитба / Пръскане / Торене / Подобрител, otherwise none. productCategory and recordedKind decode leniently.",
+        "Weeds: WeedCatalogue maps 13 binomials to the web's Bulgarian names (2026-10-08) and lists the 5 grasses; plus free-text otherWeeds.",
+        "Rows are Buttons, never tap gestures. A row tap edits when mayWrite.",
+        "Drill-ins are a DrillIn value used with navigationDestination."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/ParcelHistoryView.swift",
+        "Agrent/Locations/ParcelHistoryStore.swift",
+        "Agrent/Locations/ParcelHistoryPresentation.swift",
+        "Agrent/Locations/ParcelHistorySectionList.swift",
+        "Agrent/Locations/ParcelHistoryModels.swift",
+        "Agrent/API/ParcelHistoryAPI.swift",
+        "Agrent/Locations/ParcelOutlineMap.swift"
+      ],
+      "iosTests": [
+        "Tests/ParcelHistoryTests.swift",
+        "Tests/ParcelHistoryViewTests.swift",
+        "Tests/HistoryEntryFlowTests.swift",
+        "Tests/DecoderToleranceTests.swift",
+        "Tests/WireDecimalTests.swift (shared WireDecimal)",
+        "Tests/HapticSiteTests.swift (ParcelHistoryView operation saved haptic)",
+        "Tests/PathEncodingTests.swift",
+        "Tests/RouteContractTests.swift",
+        "Tests/FormSurfaceTests.swift",
+        "Tests/ListChromeTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI NavigationStack navigationDestination(for:)",
+        "SwiftUI Map (static, interactionModes [])"
+      ],
+      "androidApproach": "One ParcelScreenViewModel holding three section states, each with items, nextCursor and exhausted, plus the cache-first summary. Use a static map composable (gestures off) for the outline. Navigation destinations are typed routes. Decode WireDecimal with a custom BigDecimal serializer that maps blank strings to null.",
+      "size": "L",
+      "dependsOn": [
+        "Parcel geometry + static map",
+        "Parcel tasks card",
+        "Parcel comments card",
+        "Season/yield/weed writes",
+        "Journal area (TreatmentEntryFlow)",
+        "Tasks area (newTaskComposer, TaskRow)",
+        "FarmRisk area (risk section, assistant flag)"
+      ],
+      "roleOrFlagGating": "Readable by every role. Writes as listed under rules. The risk-analysis assistant needs AssistantAPI.flag."
+    },
+    {
+      "name": "Crop season / yield / weed observation create, edit and delete with undo",
+      "purpose": "Records what was grown and harvested on a parcel (by harvest year, with yield) and which weeds were seen. Edits and deletes them with a timed undo.",
+      "screens": [
+        "NewCropSeasonSheet (season / yield / edit)",
+        "NewWeedObservationSheet (create / edit)",
+        "HistoryRemovalControls undo bar"
+      ],
+      "endpoints": [
+        "POST /api/t/{tenantSlug}/agro/parcels/{parcelId}/crop-seasons -> 201 {id} (NO Idempotency-Key)",
+        "PATCH /api/t/{tenantSlug}/agro/parcels/{parcelId}/crop-seasons/{seasonId} (partial; empty body refused NO_FIELDS_TO_UPDATE)",
+        "DELETE /api/t/{tenantSlug}/agro/parcels/{parcelId}/crop-seasons/{seasonId} -> 200 {ok:true} (soft delete)",
+        "POST /api/t/{tenantSlug}/agro/parcels/{parcelId}/weed-observations -> 201 {id} (NO Idempotency-Key)",
+        "PATCH /api/t/{tenantSlug}/agro/parcels/{parcelId}/weed-observations/{observationId}",
+        "DELETE /api/t/{tenantSlug}/agro/parcels/{parcelId}/weed-observations/{observationId}"
+      ],
+      "rules": [
+        "Creates carry no Idempotency-Key and are never auto-retried. A lost reply is reported as an unknown outcome (unsureNote), not as a failure.",
+        "A DELETE answered 404 counts as done. isAlreadyDeleted checks the status, not the code.",
+        "Season sheet:",
+        "  - a year wheel from 1900 to thisYear+2, with a hint about autumn-sown crops",
+        "  - the crop is picked from CommodityName.cropCatalogue groups, plus any stored free-text crop",
+        "  - yield is entered either as kg/дка or as a total in tonnes, converted with the area in decares (areaHa x 10); maximum 100,000",
+        "  - interactiveDismissDisabled",
+        "Weed sheet: toggles under «Житен плевел» (grasses) and «Широколистен плевел» (broadleaf), plus «Друго» as comma-separated text. observedAt is now. There is an edit mode. NewWeedObservation.cleaned normalises the input.",
+        "CropSeasonChange uses Decimal?? so a value can be cleared. WeedObservationChange compares sets so only changes are sent.",
+        "Delete: the row hides at once and the DELETE is sent after a window of 5 s, or 20 s under VoiceOver or Switch Control (TreatmentRemoval.window / assistedWindow). An undo bar shows «Отмени». The confirmation action is «Изтрий».",
+        "The removal task holds self strongly (#672), so it completes after navigating away. A second removal sends the first immediately.",
+        "Writes run in the farm's tenant (FarmPath.root)."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/NewCropSeasonSheet.swift",
+        "Agrent/Locations/NewWeedObservationSheet.swift",
+        "Agrent/Locations/HistoryRemoval.swift",
+        "Agrent/Locations/HistoryRemovalControls.swift",
+        "Agrent/API/ParcelHistoryAPI.swift",
+        "Agrent/Locations/ParcelHistoryModels.swift",
+        "Agrent/Journal/TreatmentRemoval.swift"
+      ],
+      "iosTests": [
+        "Tests/ParcelHistoryTests.swift",
+        "Tests/HistoryRemovalTests.swift",
+        "Tests/HistoryEntryFlowTests.swift",
+        "Tests/AgroThresholdsTests.swift",
+        "Tests/CommodityNameTests.swift (cropCatalogue)",
+        "Tests/ServerErrorTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Picker(.wheel)",
+        "UIAccessibility.isVoiceOverRunning / isSwitchControlRunning",
+        "sensory feedback (haptics)"
+      ],
+      "androidApproach": "Use ModalBottomSheets with confirmed dismissal. The pending removal is an application-scoped coroutine (an ApplicationScope or WorkManager one-shot with an initial delay), not viewModelScope, so it survives navigation. Detect assistive tech with AccessibilityManager.isTouchExplorationEnabled or getEnabledAccessibilityServiceList, and use 20 s then. Never auto-retry the creates. Use an ExposedDropdownMenuBox or a picker in place of the year wheel.",
+      "size": "L",
+      "dependsOn": [
+        "Parcel screen",
+        "CommodityName catalogue",
+        "WireDecimal",
+        "Undo-removal infrastructure (shared with Journal/Tasks)"
+      ],
+      "roleOrFlagGating": "Create, edit and delete need mayWrite."
+    },
+    {
+      "name": "Parcel comments and parcel notes",
+      "purpose": "Gathers every comment on the parcel's tasks, each closed task's closing note, and free notes on the field itself (newest first). Notes can be written and, by the author or an OWNER/ADMIN, deleted.",
+      "screens": [
+        "«Коментари» card on ParcelHistoryView",
+        "ParcelCommentsView",
+        "NewParcelNoteSheet"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/agro/parcels/{parcelId}/comments -> {rows:[{id, taskId?, taskKey?, taskTitle?, kind: COMMENT|RESOLUTION|PARCEL (lenient, unknown->UNKNOWN), body, createdAt?, createdBy?:UserRef}], truncated}",
+        "POST /api/t/{tenantSlug}/agro/parcels/{parcelId}/comments {body} with Idempotency-Key minted when the sheet opens (a replay returns the original note)",
+        "DELETE /api/t/{tenantSlug}/agro/parcels/{parcelId}/comments/{commentId} -> 200 {ok:true} (soft; 404 = done)"
+      ],
+      "rules": [
+        "Owner rulings 2026-10-29 («history (incl. comment)», #465) and 2026-11-06 (parcel notes, deletable by the author or a farm OWNER/ADMIN).",
+        "Cache-first, through one store shared by the card and the list.",
+        "Card: «N коментара» (Plural.bg), with no count when truncated; the newest comment, max 3 lines, with who, the day (BgDate.rowDay) and the task. It always opens, even with «Няма коментари», so the «+» can be reached.",
+        "who: the author's displayName. A RESOLUTION row says «При затваряне на задачата» and names nobody, because the data holds no closer.",
+        "A task comment row opens its task (AppRoute.taskID). A PARCEL note opens nothing and is swipe-deletable when mayDelete: kind == PARCEL and (createdBy == me or role OWNER/ADMIN).",
+        "«Нов коментар» (ScreenAction) is offered to anyone TaskCommentRules.mayComment allows, everyone but a READER, so a mechanisator in the field can write one.",
+        "Notes are capped at 2000 characters (PARCEL_COMMENT_TOO_LONG).",
+        "truncated shows RefusalNote «Списъкът е съкратен от сървъра. Не всички коментари се показват.»",
+        "Deletion uses the HistoryRemoval undo window (kind note).",
+        "Each row is one accessibility element: who, day, text, «задача …»."
+      ],
+      "iosFiles": [
+        "Agrent/API/ParcelCommentsAPI.swift",
+        "Agrent/Locations/ParcelCommentsStore.swift",
+        "Agrent/Locations/ParcelCommentsCard.swift",
+        "Agrent/Locations/ParcelCommentsView.swift",
+        "Agrent/Locations/NewParcelNoteSheet.swift",
+        "Agrent/Locations/HistoryRemoval.swift"
+      ],
+      "iosTests": [
+        "Tests/ParcelCommentsTests.swift",
+        "Tests/ParcelHistoryViewTests.swift",
+        "Tests/HistoryRemovalTests.swift",
+        "Tests/RouteContractTests.swift",
+        "Tests/FixtureSeamTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI List swipeActions",
+        "NavigationLink(value:)"
+      ],
+      "androidApproach": "Share a cache-first repository between the card and the list screen. The note's Idempotency-Key is created in the sheet ViewModel's init and kept across retries, held in SavedStateHandle so it survives process death. Swipe-delete uses SwipeToDismissBox plus a menu alternative for accessibility.",
+      "size": "M",
+      "dependsOn": [
+        "Parcel screen",
+        "Tasks area (task detail route, TaskCommentRules)",
+        "Undo-removal infrastructure"
+      ],
+      "roleOrFlagGating": "Read by every role. Writing a note: everyone except READER, MECHANISATOR included. Deleting: a PARCEL note by its author or an OWNER/ADMIN."
+    },
+    {
+      "name": "Parcel tasks card and list («Текущи» / «Архив»)",
+      "purpose": "Every task naming this parcel, through a PARCEL link or a field-operation line, split on the client into current and archived. Rows open the task and can be deleted with undo.",
+      "screens": [
+        "«Задачи» card on ParcelHistoryView",
+        "ParcelTasksView with segmented «Текущи» / «Архив»"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/agro/parcels/{parcelId}/tasks -> {rows:[WorkItemSummary], truncated} (every status, newest first)",
+        "DELETE /api/t/{tenantSlug}/tasks/{taskId} (hard delete, via TaskRemoval after confirm + 5 s undo)"
+      ],
+      "rules": [
+        "The split is on the client and agreed with the backend (2026-10-29): resolved/closed/canceled go to «Архив»; everything else, including unknown statuses, stays in «Текущи».",
+        "One cache-first store is shared by the card and the list, so the card cannot count tasks the list does not show.",
+        "Card: «N текущи» unless truncated, plus the newest current task's title, status label and row date. With no current tasks but some archived: «Няма текущи задачи» · «N задачи в архива» («Има задачи в архива» when truncated). With none at all: «Няма задачи». It always opens (owner 2026-11-06), so its «+» can create the first task.",
+        "Empty tabs: «Няма текущи задачи за този парцел.» / «Няма задачи в архива за този парцел.»",
+        "The segmented picker becomes a menu at accessibility type sizes.",
+        "Coming back from a task re-reads the list, so a task closed there moves tabs.",
+        "Deletion follows Задачи (owner 2026-10-30): swipe «Изтрий», confirm, 5 s «Отмени», offered only where the server would allow it."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/ParcelTasks.swift",
+        "Agrent/Locations/ParcelTasksStore.swift",
+        "Agrent/Locations/ParcelTasksView.swift",
+        "Agrent/Locations/ParcelCommentsCard.swift (ParcelSummaryCard)",
+        "Agrent/API/WorkItemAPI.swift (parcelTasksPath)"
+      ],
+      "iosTests": [
+        "Tests/ParcelTasksTests.swift",
+        "Tests/TaskRemovalTests.swift (shared TaskRemoval)",
+        "Tests/ParcelHistoryViewTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Picker(.segmented / .menu)",
+        "dynamicTypeSize.isAccessibilitySize"
+      ],
+      "androidApproach": "Use SingleChoiceSegmentedButtonRow, switching to a dropdown at fontScale ≥ 1.5 or so. Share the Tasks area's TaskRow and removal infrastructure, and re-read on ON_RESUME after returning from a task.",
+      "size": "M",
+      "dependsOn": [
+        "Tasks area (WorkItemSummary, TaskRow, TaskRemoval, task detail)",
+        "Parcel screen"
+      ],
+      "roleOrFlagGating": "Read by every role. Delete only where TaskRemoval's per-user rule allows."
+    },
+    {
+      "name": "Spatial boundary import (shapefile .zip / KML / KMZ / GeoJSON)",
+      "purpose": "Uploads a boundary file into an existing or new block. The server parses it asynchronously and reconciles parcels by geometry; the client polls the job and reports matched, created and kept-but-absent counts.",
+      "screens": [
+        "SpatialImportView from the «Карта» top-right action (choose a block or «Нов блок»)",
+        "SpatialImportView from a block map's ☰ menu (block fixed)"
+      ],
+      "endpoints": [
+        "POST /api/t/{tenantSlug}/locations {name} (only for «Нов блок»; NO Idempotency-Key; duplicate names allowed; PLAN_LIMIT_EXCEEDED{resource:location}, WRITE_FORBIDDEN_FOR_ROLE{role})",
+        "POST /api/t/{tenantSlug}/locations/{id}/spatial-import multipart: file (application/zip | application/vnd.google-earth.kml+xml | application/geo+json) + optional cropType field -> 202 {jobId, fileRecordId, format, status:'queued'}",
+        "GET /api/t/{tenantSlug}/locations/{id}/spatial-import/{jobId} -> {jobId?, state (open BullMQ string), failedReason?, failedCode?, failedParams?, result?: JobRunEnvelope{jobName,jobRunId,success,itemsScanned,itemsActioned,itemsSkipped,details?:{matched,created,flagged,parcelCount}}}; 404 IMPORT_JOB_NOT_FOUND for another block"
+      ],
+      "rules": [
+        "Formats, chosen by extension: shapefile as .zip, KML as .kml/.kmz, GeoJSON as .geojson/.json. Caps: 5 MiB for a shapefile and 10 MiB for the others, checked BEFORE upload because the server reads the whole body first (#3309). A 10 MiB body limit at the proxy makes KML/GeoJSON within a few hundred bytes of the cap fail with no code.",
+        "Pre-upload refusals:",
+        "  - unsupported extension: «Файлове «.{ext}» не се приемат. Приемат се: …»",
+        "  - empty file: «Файлът е празен.»",
+        "  - too large: «Файлът е X MB. Максимумът за … е Y MB.»",
+        "The server RECONCILES by geometry inside the ONE chosen block (#1135). IoU ≥ 0.90 updates the existing parcel in place, keeping its id and history. No match inserts. A parcel missing from the file is KEPT and flagged absentFromImportAt. Nothing is deleted.",
+        "The screen promises only what is true of every file; the numbers come from the finished job. Done shows «Обновени {matched}, нови {created}.» plus the flagged count in warning colour.",
+        "The 202 is NOT an import: never refresh the map on it.",
+        "Polling: every 2 s, up to 60 polls (2 min). After that: «Обработката още продължава. Проверете блока по-късно.»",
+        "Unknown states count as still running. Stages: «На опашка…», «Обработва се…», «Готово.», «Импортът не успя.»",
+        "Failure text:",
+        "  - a known failedCode gets a Bulgarian sentence built from failedParams (counts only, never parcel names; owner 2026-10-11)",
+        "  - known codes: SPATIAL_PARSE_TIMEOUT, SPATIAL_TOO_MANY_PARCELS, SPATIAL_PARCEL_TOO_COMPLEX, SPATIAL_IMPORT_TOO_COMPLEX, SPATIAL_GEOMETRY_UNPARSEABLE, SPATIAL_GEOMETRY_INVALID, SPATIAL_SOURCE_CRS_UNRESOLVED, SPATIAL_IMPORT_INTERNAL, and the #3309 file codes SPATIAL_FILE_UNREADABLE, SPATIAL_NO_POLYGONS, SPATIAL_COORDINATES_OUT_OF_RANGE, SPATIAL_KMZ_NO_KML, SPATIAL_SHAPEFILE_INCOMPLETE",
+        "  - an unknown code shows failedReason only if it is a Bulgarian sentence, otherwise «Сървърът не прие файла…»",
+        "  - no code at all means a server fault: «Импортът не успя заради грешка на сървъра…»",
+        "details is decoded with try?: the envelope is shared with cadastre-import, so a missing summary must not fail the poll. result is null until the job completes.",
+        "Destination (owner 2026-12-03, #712): one block is preselected; zero blocks means «Нов блок»; several blocks start with nothing chosen. A picked block that leaves the list is dropped. The new block's name comes from the file name (extension and .shp removed, underscores to spaces, at most 255). A name the user typed survives choosing another file. A same-name block triggers the nudge «Вече има блок «…»…»",
+        "The «Нов блок» create runs once before the upload. «Импортирай» does nothing unless the run is still choosing.",
+        "NotMade (certainly not created: a 4xx, a never-sent URLError, conflict, clientTooOld, notSignedIn, noFarmOpen) returns to choosing with the reason and keeps the file. A lost reply or 5xx sets unconfirmedBlock («Блокът «…» може вече да е създаден…») and still calls changed.",
+        "The plan-limit sentence avoids any upgrade wording (App Store 3.1.1).",
+        "Crop: «Смесени / по-късно» or one ChartableCommodity crop (inputs excluded). A blank crop is omitted, not sent empty.",
+        "The fixed-block warning names the real parcel count: «Импортът обновява съществуващите парцели на «{name}», добавя новите и не изтрива нищо. Сега там има N парцела.»",
+        "Voice Control labels on Отказ/Готово/Импортирай. notMade is announced.",
+        "Tests never send a write: the network is three injected closures."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/SpatialImportView.swift",
+        "Agrent/Locations/SpatialImportRun.swift",
+        "Agrent/Locations/SpatialImportModels.swift",
+        "Agrent/Locations/SpatialImportDestination.swift",
+        "Agrent/API/SpatialImportAPI.swift",
+        "Agrent/API/LocationsAPI.swift (create)"
+      ],
+      "iosTests": [
+        "Tests/SpatialImportTests.swift",
+        "Tests/SpatialImportDestinationTests.swift",
+        "Tests/DecoderToleranceTests.swift",
+        "Tests/PathEncodingTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI .fileImporter with UTType (.zip, .json, UTType(filenameExtension:))",
+        "startAccessingSecurityScopedResource",
+        "multipart/form-data upload (APIClient.postMultipart)",
+        "AccessibilityNotification.Announcement"
+      ],
+      "androidApproach": "Pick with ActivityResultContracts.OpenDocument() and mime types ['application/zip','application/vnd.google-earth.kml+xml','application/vnd.google-earth.kmz','application/geo+json','application/json','application/octet-stream','*/*']. Validate by DISPLAY_NAME extension (from OpenableColumns) and SIZE before reading bytes, because MIME for .kmz and .geojson is unreliable on Android. Upload with an OkHttp MultipartBody. Make SpatialImportRun a pure Kotlin state machine with injected suspend lambdas so the same no-write tests port. Polling is a coroutine loop with delay(2000) x 60, cancelled with the screen.",
+      "size": "L",
+      "dependsOn": [
+        "Blocks list",
+        "Authenticated API client (multipart)",
+        "UserMessage coded errors",
+        "CurrentUser role store"
+      ],
+      "roleOrFlagGating": "Offered only when SpatialImportAccess.offered: not MECHANISATOR, and mayWrite (fails open when the user is unknown). The server refuses both routes to operators (operator_scope)."
+    },
+    {
+      "name": "Offline warming of blocks and parcels",
+      "purpose": "At launch and on return to the foreground, warms the on-disk cache with the blocks list and every block's parcels, so Карта and the map draw with no signal on first use.",
+      "screens": [
+        "(background; no UI)"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/locations?kind=FIELD",
+        "GET /api/t/{tenantSlug}/locations/{id}/parcels (each block, sequential)",
+        "GET /api/t/{tenantSlug}/items, GET /api/t/{tenantSlug}/units?measure=RATE (reference data for writes)"
+      ],
+      "rules": [
+        "Fire-and-forget and silent on failure.",
+        "Requests run one at a time, never in parallel, because six parallel requests on a weak connection all time out.",
+        "It first WAITS for CurrentUserStore.settled(), so the cache writes land under the right user+farm key (CacheScope).",
+        "No map tiles are prefetched: there is no offline basemap, index or orthophoto. Offline maps show outlines over whatever MapKit still holds in memory, or nothing.",
+        "The treatment parcels-by-crop warm skips operators and non-writers (Journal area)."
+      ],
+      "iosFiles": [
+        "Agrent/Core/OfflinePrefetch.swift",
+        "Agrent/Core/CachedResource.swift"
+      ],
+      "iosTests": [
+        "Tests/OfflinePrefetchTests.swift",
+        "Tests/CurrentUserRefreshTests.swift",
+        "Tests/CacheFirstTests.swift"
+      ],
+      "iosPlatformApis": [
+        "scenePhase foreground hook"
+      ],
+      "androidApproach": "Use ProcessLifecycleOwner ON_START to launch a sequential coroutine on an application scope, or a unique expedited WorkManager job. Await the current-user state first. Write to the same user+farm-scoped cache, and never use the OkHttp disk cache.",
+      "size": "S",
+      "dependsOn": [
+        "ResponseCache",
+        "CurrentUser store"
+      ],
+      "roleOrFlagGating": "The locations and parcels warm runs for everyone. The by-crop warm skips MECHANISATOR and !mayWrite."
+    },
+    {
+      "name": "Bundled Bulgaria oblast map (BulgariaMap) for Exchange",
+      "purpose": "Draws the 28 oblast outlines from a bundled, pre-projected asset, without a basemap, and tests which oblast a tap falls in. Lives under Locations but is consumed by the Exchange map and region filter.",
+      "screens": [
+        "ExchangeMapView (Exchange area)"
+      ],
+      "endpoints": [
+        "(none; bundled bg-map-geometry.json)"
+      ],
+      "rules": [
+        "Viewbox 1000x600; paths use only M/L/Z.",
+        "Projection: x = ox+(lon−minX)·cos·s, y = oy+(maxY−lat)·s.",
+        "contains is a ray cast.",
+        "Tapping an oblast filters Exchange by region (#417)."
+      ],
+      "iosFiles": [
+        "Agrent/Locations/BulgariaMap.swift",
+        "Agrent/Exchange/ExchangeMapView.swift"
+      ],
+      "iosTests": [
+        "Tests/ExchangeMapTests.swift",
+        "Tests/ExchangeRegionFilterTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Canvas / Path"
+      ],
+      "androidApproach": "Put the same JSON in assets/, parse it in pure Kotlin, draw it in a Compose Canvas with a Path per oblast, and port the containment tests.",
+      "size": "S",
+      "dependsOn": [],
+      "roleOrFlagGating": "None"
+    }
+  ],
+  "crossCutting": [
+    "There is no third-party map SDK on iOS, and on Android one must be chosen: MapLibre Native (the web already uses MapLibre + MapTiler) or Google Maps (Apple-hybrid look, but needs GMS). Every map feature depends on this one decision.",
+    "No URL disk cache (house rule): the network layer must use an OkHttp client with cache=null. A map SDK's own tile cache (MapLibre ambient cache, the Google Maps internal cache) needs an explicit owner ruling. Authenticated orthophoto tiles and Earth Engine tiles must never reach disk.",
+    "Every request is stamped through ClientHeader, including third-party index-tile fetches, which carry ClientHeader but NO auth. Android needs its own X-Agrent-Client value (e.g. android/<major>.<minor>) plus x-agrent-client-version, and must handle the server's 426 gate.",
+    "Cache-first reads (two emissions: cache, then fresh) into a ResponseCache keyed by user+farm and cleared by SessionReset on sign-out. Applies to the blocks list, parcels, parcel history summary, comments and tasks. Cadastre, owners, ortho coverage/blocks and index tiles are online only.",
+    "FarmPath.root(for: farm) pins the tenant slug. Writes queued in an outbox (operations) keep the farm they were made in (#179).",
+    "Role model: MECHANISATOR (isOperator) gets no national cadastre, no ФБ tap, no import and no by-crop warm. mayWrite FAILS OPEN while the role is unknown, so a server refusal becomes a Bulgarian sentence. TaskCommentRules.mayComment lets everyone except READER comment. mayCreateOperations also fails open.",
+    "Feature flags: agro.orthophoto (orthophoto mode, ФБ, ФБ search) and AssistantAPI.flag (risk-analysis assistant on the parcel screen). Flags are read through FeatureFlags.shared.isOn.",
+    "Bulgarian-only copy. Errors go through UserMessage (Cyrillic, ending in a full stop); coded refusals get their own sentences; any server English is shown only if it is a Bulgarian sentence. Plural.bg; BgDate (dayMonth, full, rowDay, hourMark, parseISODay, parseInstantOrDay); CommodityName (freeText, cropCatalogue); Area(hectares:).text/.spoken; MetaRow/MetaSeparator ('·' only through MetaSeparator, never spoken).",
+    "Accessibility:",
+    "  - 44pt targets (48dp on Android); map controls are solid discs with an edge",
+    "  - every row is a Button, never a bare tap gesture",
+    "  - spoken labels are built from values (A11y.sentence) and Voice Control names are Cyrillic first (A11y.Spoken, accessibilityInputLabels)",
+    "  - announcements are low priority for queued speech",
+    "  - Reduce Motion makes camera moves instant",
+    "  - Increase Contrast thickens strokes and makes fills near-solid; the dash pattern is the non-colour channel",
+    "  - Dynamic Type caps on map labels (26/20); pickers become menus at accessibility sizes",
+    "Undo-removal convention: hide at once, send after 5 s (20 s under VoiceOver/Switch Control), «Отмени»/«Изтрий». A DELETE answered 404 counts as done. The pending send must survive leaving the screen.",
+    "Idempotency is uneven:",
+    "  - parcel notes and location operations carry an Idempotency-Key minted once",
+    "  - crop-season creates, weed creates and location create carry NONE, so they are never auto-retried and a lost reply is reported as unknown",
+    "Fixtures must be synthetic: no real parcel geometry, names, ЕИК or owners (public repo). The owner's real holed parcel is the shape to imitate, not to copy.",
+    "Contract discipline: every path built must exist in agri-saas route inventory (RouteContractTests against Tests/Contract/agri-saas-routes.txt), and the server contract comes from agri-saas src/generated/openapi.json. Android needs the same check.",
+    "Privacy: the device location never leaves the phone. Play Data safety must say 'location not collected' for the map, separately from the Начало weather's rounded ~5 km location (Weather area).",
+    "Haptics on success and failure follow HapticSite conventions (Tests/HapticSiteTests.swift). The Android equivalent is HapticFeedbackType through LocalHapticFeedback.",
+    "Cross-area dependencies: Weather (weather sheet and wind overlay on the block map), Journal (TreatmentEntryFlow for operations), Tasks (task rows, removal, composer, comment rules), FarmRisk (risk section), Mechanisator home (reuses the map with task badges), Exchange (BulgariaMap)."
+  ],
+  "traps": [
+    {
+      "trap": "Longitude/latitude order. GeoJSON is [lon,lat], while map SDK LatLng constructors take (lat,lon).",
+      "evidence": "Agrent/Locations/ParcelGeometry+MapKit.swift has one coordinate(from:) swap point; Tests/LocationGeometryTests.swift testSwappedMappingWouldLeaveBulgaria and testEveryCoordinateLandsInBulgaria are the negative and positive controls.",
+      "androidImplication": "Keep exactly one conversion function in the geometry module and port both tests. MapLibre's Point.fromLngLat and Google's LatLng(lat, lng) use opposite argument orders."
+    },
+    {
+      "trap": "Invalid vertices are dropped, not spread. NaN or out-of-range points and rings with fewer than 3 points must vanish.",
+      "evidence": "Tests/LocationGeometryTests.swift testAnOutOfRangeVertexIsDroppedNotSpread, testNaNIsRejected, testDegenerateGeometryIsNotDrawable.",
+      "androidImplication": "Filter with the equivalent of CLLocationCoordinate2DIsValid (lat in [-90,90], lon in [-180,180], finite). The SDK may otherwise crash or draw a line to (0,0)."
+    },
+    {
+      "trap": "Holes must count as outside for taps and areas.",
+      "evidence": "Tests/ParcelTapTests.swift testAPointInAHoleMisses. The owner's parcel 15655-19 is one polygon with 4 holes.",
+      "androidImplication": "Use even-odd containment in our own code. Do not rely on bounding boxes or on SDK queryRenderedFeatures alone."
+    },
+    {
+      "trap": "Overlapping parcels: a tap must return every hit and ask the user, never pick one silently.",
+      "evidence": "SatelliteParcelMap.Coordinator.handleTap sorts smallest first and opens ParcelChooser when there are several.",
+      "androidImplication": "Collect all hits and show a bottom sheet; port the chooser-identity tests."
+    },
+    {
+      "trap": "Remounting by hash misses updates. Parcel.hash is id-only, and the cached and fresh copies share ids.",
+      "evidence": "Tests/LocationGeometryTests.swift testSameIDsWithChangedContentRemount / testAnIdenticalUpdateDoesNotRemount.",
+      "androidImplication": "Make Parcel a Kotlin data class and compare whole lists with ==. Do not use distinctBy(id) or id-keyed diffing to decide whether to redraw sources."
+    },
+    {
+      "trap": "Camera commands replayed on recomposition, or a command issued before the map existed replaying later.",
+      "evidence": "CameraCommand(tick, region) plus tests testACommandIsObeyedOnceAndNotAgain, testASeededCommandDoesNotReplay, testNoCommandSeedsZeroAndStillAcceptsTheFirstPress.",
+      "androidImplication": "Consume a tick counter in LaunchedEffect, remember the last applied tick, and seed it on first composition. Never animate the camera from plain state."
+    },
+    {
+      "trap": "Earth Engine index tiles are clipped to the parcels. Replacing the base map content leaves black around the fields.",
+      "evidence": "SatelliteParcelMap keeps canReplaceMapContent=false for index tiles; only the orthophoto replaces the base and drops to .mutedStandard.",
+      "androidImplication": "Keep the satellite basemap visible under the index raster, at raster opacity 0.7."
+    },
+    {
+      "trap": "The Earth Engine tile URL expires and needs no auth. Attaching the bearer token to it leaks the token to a third party.",
+      "evidence": "Agrent/Core/NoURLCache.swift TileOverlay stamps ClientHeader only. VegetationIndex keeps the response in memory and refreshes after 1 h.",
+      "androidImplication": "Use a separate OkHttp client with no auth interceptor for index tiles; only the authenticated client may talk to app.agrent.bg."
+    },
+    {
+      "trap": "Orthophoto failure handling: only a 404/501 or a no-network error becomes the permanent ground tile; everything else must retry.",
+      "evidence": "OrthophotoTileOverlay.isFinal plus Tests/OrthophotoTests.swift testOnlyAFinalFailureIsGround.",
+      "androidImplication": "A MapLibre/Google tile loader that turns every error into 'no tile' caches blank holes for the session. Map exceptions to a ground PNG versus retry explicitly."
+    },
+    {
+      "trap": "Licence: МЗХ has not licensed the orthophoto.",
+      "evidence": "Agrent/API/OrthophotoAPI.swift and ParcelMapMode: flag agro.orthophoto, TestFlight only until МЗХ agrees.",
+      "androidImplication": "Keep it behind the flag and off the production Play track until licensed. The internal/closed testing track is the TestFlight analogue."
+    },
+    {
+      "trap": "'Not found' is a claim about the cadastre. Saying it on a timeout, pending answer or unavailable service is false.",
+      "evidence": "CadastreSearch.swift CadastreProblem / CadastreOutcome: «Не е намерен» only when the cadastre answered; pending is retried within 90 s.",
+      "androidImplication": "Model the outcome buckets exactly and port Tests/CadastreSearchTests.swift and CadastrePartialSearchTests.swift."
+    },
+    {
+      "trap": "Comma decimals and dashes in cadastral numbers. 12345,67,8 is one number on a Bulgarian keypad, and a ФБ prefix keeps its dash while other dashes become dots.",
+      "evidence": "CadastreQuery.swift whole-number regex; #731 (dash to dot), #743 (ФБ prefix keeps dash).",
+      "androidImplication": "Port the regex and the tests verbatim. Android number keyboards often cannot type both '.' and ','; use KeyboardType.Text or Ascii."
+    },
+    {
+      "trap": "Writes without idempotency: crop-season, weed-observation and location create carry no Idempotency-Key.",
+      "evidence": "Agrent/API/ParcelHistoryAPI.swift (unsureNote), SpatialImportRun.NotMade docs, LocationsAPI.create.",
+      "androidImplication": "Disable OkHttp retryOnConnectionFailure for these POSTs, or never wrap them in retry interceptors. Report a lost reply as unknown and re-read before letting the user retry."
+    },
+    {
+      "trap": "Undo windows must outlive the screen.",
+      "evidence": "HistoryRemoval captures self strongly (#672); 5 s, or 20 s with assistive tech (Agrent/Journal/TreatmentRemoval.swift).",
+      "androidImplication": "Use an application-scoped coroutine or WorkManager, not viewModelScope, which is cancelled when the user navigates back."
+    },
+    {
+      "trap": "The spatial import 202 is not an import.",
+      "evidence": "SpatialImportModels.swift header and SpatialImportRun: changed() is never called on the 202, and unknown job states count as running.",
+      "androidImplication": "Refresh parcels only on a completed job. Treat unknown BullMQ states as running, with a 60 x 2 s bound."
+    },
+    {
+      "trap": "MIME types for .kmz and .geojson from a document picker are unreliable.",
+      "evidence": "SpatialImportView.allowedTypes builds UTTypes from extensions; the server decides format by extension.",
+      "androidImplication": "Allow */* in OpenDocument, then validate the OpenableColumns DISPLAY_NAME extension and SIZE before reading. Check the 5/10 MiB caps client-side."
+    },
+    {
+      "trap": "The device position must never leave the phone, and a test enforces it.",
+      "evidence": "Tests/PrivacyManifestTests.swift testTheDeviceLocationNeverLeavesThePhone; DeviceLocation ref-counts and forgets the fix.",
+      "androidImplication": "Add a JVM source-reading test so that only the map package imports android.location / FusedLocation. Declare it in Data safety. Treat approximate-only grants as rough fixes."
+    },
+    {
+      "trap": "The vegetation-index explainer sheet is unreachable on iOS.",
+      "evidence": "Agrent/Locations/ParcelMapView.swift sets `explaining`, but no .sheet(item: $explaining) exists; no test mentions IndexExplainer.",
+      "androidImplication": "Do not copy the dead lightbulb. Wire the sheet and record the divergence in PARITY.md, and file an iOS issue."
+    },
+    {
+      "trap": "The parcels read times out on first launch on a weak connection.",
+      "evidence": "ParcelsStore does one quiet retry after 3 s when nothing is cached (owner 2026-12-08, #747).",
+      "androidImplication": "Copy the single quiet retry. Do not show an error on the first timeout when the cache is empty."
+    },
+    {
+      "trap": "ParcelProjection looks important but has no production caller.",
+      "evidence": "grep finds only its definition and doc comments in Agrent/; Tests/ParcelProjectionTests.swift still covers it.",
+      "androidImplication": "Do not spend a subphase porting it unless a consumer appears. BulgariaMap has its own projection."
+    },
+    {
+      "trap": "The spatial-import 'details' envelope is shared with cadastre-import; strict decoding fails the whole poll.",
+      "evidence": "SpatialImportModels.swift JobRunEnvelope decodes details with try?.",
+      "androidImplication": "Make details nullable with a lenient custom deserializer (runCatching) so a shape change costs the summary, not the status."
+    }
+  ],
+  "openQuestions": [
+    {
+      "question": "Which map SDK and satellite basemap does Android use in place of Apple MapKit .hybrid?",
+      "why": "Every map feature (overlay order, tiles, labels, taps, camera) is built on it, and it fixes cost, the Play Services dependency and visual parity. The web uses MapLibre + MapTiler; iOS uses Apple imagery for free.",
+      "options": [
+        "MapLibre Native Android + MapTiler Satellite Hybrid (same vendor as the web; key + per-load billing; no GMS needed)",
+        "Google Maps SDK + Maps Compose, MAP_TYPE_HYBRID (closest to the Apple look; API key + billing; needs GMS, excluding Huawei/de-Googled devices)",
+        "MapLibre Native + imagery proxied through agri-saas (no key on device; needs server work and imagery licensing)",
+        "Mapbox SDK (proprietary licence + cost)"
+      ],
+      "recommended": "MapLibre Native Android with MapTiler satellite hybrid: the same provider and style family as the web, no GMS dependency, and raster/GeoJSON layers map cleanly to the iOS overlay stack. Keep the API key restricted to the app's package and signing cert."
+    },
+    {
+      "question": "May the map SDK cache public basemap tiles on disk, given the 'No URL disk cache' house rule?",
+      "why": "MapLibre (ambient cache) and Google Maps both cache tiles on disk by default. The iOS rule exists for user and farm data; Apple's own imagery cache is outside the app's control.",
+      "options": [
+        "Allow the SDK cache for PUBLIC basemap tiles only; forbid disk caching of authenticated orthophoto and Earth Engine index tiles",
+        "Disable all SDK tile caching (setMaximumAmbientCacheSize(0)); every pan refetches",
+        "Allow all tile caching, including the orthophoto"
+      ],
+      "recommended": "Allow the SDK cache for public basemap tiles only, capped at about 50 MB. Disable caching for orthophoto and index sources. Record it as an owner ruling in PARITY.md."
+    },
+    {
+      "question": "Should Android offer an offline map pack (download basemap tiles for a block) that iOS lacks?",
+      "why": "iOS has no offline basemap; OfflinePrefetch warms only JSON. The web PWA has an offline basemap download. Farmers use the map in fields with weak signal.",
+      "options": [
+        "Mirror iOS: no offline tiles in v1",
+        "MapLibre OfflineManager region download per block (needs a licensing check with MapTiler)",
+        "Defer to a later parity phase on both platforms"
+      ],
+      "recommended": "Mirror iOS in v1 (no offline tiles). File a cross-platform issue so both clients gain it together."
+    },
+    {
+      "question": "How is the unlicensed МЗХ orthophoto shipped on Android?",
+      "why": "iOS ships it to TestFlight only, behind agro.orthophoto, until МЗХ grants the licence. Play has no exact TestFlight equivalent, and flags are server-side for all builds.",
+      "options": [
+        "Flag on the server plus build it only into internal/closed-testing APKs (BuildConfig gate)",
+        "Server flag only, same binary for all tracks",
+        "Omit the orthophoto from Android until licensed"
+      ],
+      "recommended": "Build it behind both the server flag agro.orthophoto and a BuildConfig flag that is true only for internal/closed testing builds, matching the TestFlight-only posture."
+    },
+    {
+      "question": "Fix the vegetation-index explainer (unreachable on iOS) on Android, or match iOS exactly?",
+      "why": "The iOS lightbulb sets state that no sheet observes, so IndexExplainerView never shows. 'Mirror iOS' could mean copying a defect.",
+      "options": [
+        "Wire the explainer on Android and file an iOS bug",
+        "Remove the lightbulb on Android to match observed iOS behaviour",
+        "Ship neither until iOS is fixed"
+      ],
+      "recommended": "Wire it on Android, record the divergence in PARITY.md, and file an agrent-ios issue."
+    },
+    {
+      "question": "Fused (Google Play Services) or platform LocationManager for the device position?",
+      "why": "Fused is more accurate and battery-efficient but adds a GMS dependency. The answer depends on the map SDK choice and on support for non-GMS devices.",
+      "options": [
+        "FusedLocationProviderClient only",
+        "Platform LocationManager only",
+        "Fused when GMS is available, LocationManager fallback"
+      ],
+      "recommended": "Fused with a LocationManager fallback, so de-Googled devices still get a position, keeping the ≤30 m usable-accuracy rule in both paths."
+    },
+    {
+      "question": "What happens with an 'approximate location only' grant (Android 12+)?",
+      "why": "iOS has a similar reduced-accuracy mode, but the code relies on horizontal accuracy ≤30 m. Approximate fixes on Android are about 2 km, so «Намирате се в» would never show and users may not know why.",
+      "options": [
+        "Show the coarse dot, no standing-in, plus a hint to grant precise location",
+        "Treat approximate as refused and ask again for precise",
+        "Show nothing for approximate"
+      ],
+      "recommended": "Show the coarse dot with no standing-in label, and offer a one-line hint with a button that re-requests precise location."
+    },
+    {
+      "question": "Does the mechanisator's map with per-parcel task badges belong in the Locations phase or the Mechanisator phase?",
+      "why": "MechanisatorHomeView reuses SatelliteParcelMap with badges (#465). The shared component must exist first, but the badge data and the screen belong to the mechanisator flow.",
+      "options": [
+        "Build badge support in the shared map in the Locations phase; the Mechanisator phase consumes it",
+        "Build everything in the Mechanisator phase",
+        "Build everything in the Locations phase"
+      ],
+      "recommended": "Ship badge rendering in the shared map component in the Locations phase, with its own test. The Mechanisator phase only wires its data."
+    },
+    {
+      "question": "Do the wind/cloud/pressure overlay and weather sheet on the block map ship with Locations or with Weather?",
+      "why": "ParcelMapView hosts them, but their data and logic (Open-Meteo, WeatherKit) belong to the Weather area. Phase ordering decides whether the map ships with an empty slot.",
+      "options": [
+        "Locations phase ships the map with an extension slot; Weather fills it later",
+        "Weather must ship before the block map",
+        "Drop the weather controls on Android v1"
+      ],
+      "recommended": "Ship the map with the slot (toolbar and overlay hooks) in the Locations phase, and let the Weather phase fill it; flag-guard it until then."
+    },
+    {
+      "question": "Which iOS undo-window value under assistive technology maps to Android, and how is 'assistive tech on' detected?",
+      "why": "iOS uses 20 s under VoiceOver or Switch Control. Android has TalkBack, Switch Access and Voice Access, with different detection APIs.",
+      "options": [
+        "20 s when touch exploration is enabled (TalkBack) or any accessibility service with FEEDBACK_SPOKEN / switch is on",
+        "Always 20 s on Android",
+        "Use AccessibilityManager.getRecommendedTimeoutMillis(5000, FLAG_CONTENT_CONTROLS)"
+      ],
+      "recommended": "Use AccessibilityManager.getRecommendedTimeoutMillis with a floor of 5 s, and also take 20 s when TalkBack or Switch Access is on, which respects the user's own system timeout setting."
+    },
+    {
+      "question": "Should Android port ParcelProjection (schematic projection), which has no production caller on iOS?",
+      "why": "It is tested but unused; porting it costs time for no feature.",
+      "options": [
+        "Skip it; port only BulgariaMap's projection for Exchange",
+        "Port it for completeness"
+      ],
+      "recommended": "Skip it, and note in PARITY.md that it is intentionally not ported."
+    }
+  ]
+}

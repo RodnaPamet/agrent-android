@@ -1,0 +1,880 @@
+{
+  "area": "social-ai-content",
+  "summary": "This area covers seven iOS folders: Agrent/Assistant (19 files), Agrent/Channels (11), Agrent/ChatKit (12), Agrent/DirectMessages (5), Agrent/Knowledge, Agrent/Library and Agrent/Documents (10). Together they make 32 user-facing features. Four of them are hard.\n\n1. The farm assistant is a POST that streams server-sent events. Its answer is provisional: it is assembled from answer_delta pieces in seq order and can be replaced. The final answer can carry links, a proposal that opens a pre-filled entry form, promotions shown under DSA Art 26, and a PDF document button. Refusal and halt are two different endings with different rules.\n2. Channels are public, person-scoped (no tenant) feeds. They have threads, questions that can be marked resolved, photo and voice-note posts, cards written by the server, «За Вас», search, a daily digest opt-in and unread badges. Live updates arrive on /api/me/stream.\n3. ChatKit is a generic polling chat engine with idempotent sends, read marking and tombstones. Both direct messages and exchange threads run on it, so it must be ported once and shared.\n4. «Документи» is a farm file store. It has a VisionKit scanner, upload with an idempotency key, retention settings, Google Drive sync through an OAuth consent in an ephemeral web session, delete with a 5-second undo, and an \"invoice to expenses\" hand-off.\n\nKnowledge (soil guide) and Library («Вдъхновение») are small cached readers.\n\nGating: every social and AI surface is behind a runtime feature flag from /api/auth/me. The flags are assistant.enabled, assistant.memory, social.channels, social.direct-messages, library.enabled and integrations.google.\n\nTwo things iOS does not do, although the server serves them:\n- There is no DSA report flow and no person block in channels or direct messages. The server has /api/social/reports, /api/social/blocks and /api/public/notices.\n- DM photos and reactions are not used. The server has /api/social/conversations/{id}/photos, /api/social/messages/{id}/photo and /api/social/messages/{id}/reactions.\n\nAndroid must decide on each of these instead of silently copying the gaps.\n\nThe Android skeleton has no HTTP stack suited to SSE or multipart (it uses no OkHttp), no FCM, and no media or scanning libraries. Everything in this area is new work.",
+  "features": [
+    {
+      "name": "Assistant launcher (floating button)",
+      "purpose": "A 52-pt round sparkles button in the lower right corner, on every farm screen where the assistant is on. It opens the assistant sheet with the current page context. It hides while the list scrolls down and comes back on scroll up (owner, 2026-11-26).",
+      "screens": ["Floating action button over farm screens", "Placement that accounts for the bottom bar and any bottom chrome"],
+      "endpoints": [],
+      "rules": [
+        "Shown only when FeatureFlags.isOn(\"assistant.enabled\").",
+        "BottomChrome adds up the heights of everything stacked at the bottom, so the button sits above the tab bar and any bottom bars and never covers them.",
+        "hidesWhileScrollingDown(): hidden while content scrolls down, shown again on scroll up.",
+        "When the sheet closes with a proposal accepted, it opens TreatmentEntryFlow with the prefill and records UsageEvents.assistantEntryOpened."
+      ],
+      "iosFiles": ["Agrent/Assistant/AssistantLauncher.swift"],
+      "iosTests": ["Tests/ScrollChromeTests.swift", "Tests/AssistantTests.swift"],
+      "iosPlatformApis": ["SwiftUI overlay", "scroll-offset tracking (hidesWhileScrollingDown)"],
+      "androidApproach": "A Compose FloatingActionButton in a Scaffold slot. Hide it with AnimatedVisibility, driven by a NestedScrollConnection that watches scroll direction. Offset it above the NavigationBar using WindowInsets plus the measured height of the bottom chrome. The page context comes from the current nav destination's route template.",
+      "size": "S",
+      "dependsOn": ["Feature flags store", "Assistant sheet and streaming turn", "Bottom navigation shell"],
+      "roleOrFlagGating": "Flag assistant.enabled. Every role that can open a farm screen. MECHANISATOR sees it only where its confined screens allow."
+    },
+    {
+      "name": "Assistant sheet and streaming turn",
+      "purpose": "Ask the farm assistant a question about the current page and watch the answer arrive live. The conversation continues until «Нов разговор» starts a new one.",
+      "screens": ["Assistant bottom sheet (medium and large detents)", "Composer (ComposerField plus «Попитай»)", "Status line for working, tool calls and streaming", "Answered state with notes, links, proposal, promotions and document", "Unanswered state (refusal, switched off, interrupted, lost connection)"],
+      "endpoints": [
+        "POST /api/t/{slug}/assistant/stream — headers: Accept: text/event-stream, Authorization: Bearer, X-Agrent-Client, x-agrent-client-version. Body {question, pageContext?:{route, selectedIds?}, conversationId?}. conversationId is OMITTED, not sent as null, until the server's first `conversation` event names it.",
+        "POST /api/auth/token/refresh — retried once when the stream gets a 401 before it opens"
+      ],
+      "rules": [
+        "Each SSE data: line is a JSON event identified by its own `type` (or `kind`). Comment, event: and id: lines are ignored. An event that does not decode is skipped. Unknown types are ignored.",
+        "Events: conversation{conversationId} comes first; thinking; tool_call{name}; tool_result{name, ok, truncated}; answer_delta{text, seq, restarted}; answer{text, links, proposal, promotions, document}; refusal{code (legacy key `reason`), message}; halt{code (legacy key `outcome`), message}; done{truncatedAny, partialAny}. There is no `error` event.",
+        "Responses before the stream opens: 204 means the assistant is switched off, and so does 404. 426 means the client is too old. Any other non-2xx is read as the error envelope.",
+        "Turn phases: working(status) → streaming → answered, or → unanswered.",
+        "A refusal REMOVES any answer already shown.",
+        "A halt KEEPS the answer. If no final answer arrived, the streamed text becomes the answer and the halt message becomes a note.",
+        "done adds a note for partialAny and one for truncatedAny, unless the halt already said the same thing.",
+        "A stream that closes without answer, refusal or halt reads as «interrupted».",
+        "A lost connection after the stream opened reads as lostMidAnswer. The causes are networkConnectionLost, notConnectedToInternet, cannotConnectToHost and timedOut.",
+        "The server's message is shown only if it is a Bulgarian sentence (UserMessage.isBulgarianSentence). Otherwise the app shows its own copy for the refusal or halt code.",
+        "Refusal codes: ASSISTANT_NO_GROUNDING, OUT_OF_SCOPE, HIGH_STAKES_NEEDS_SOURCE, EGRESS_BLOCKED, INPUT_REJECTED. Halt codes: TOOL_BUDGET, SPEND_CEILING, TIME_BUDGET, PROVIDER_UNAVAILABLE, TRUNCATED_RESULT, REQUEST_REJECTED, PARTIAL_DATA.",
+        "Each tool name has its own Bulgarian status copy (AssistantText).",
+        "pageContext.route is a web page TEMPLATE such as /t/[tenantSlug]/journal. It never contains the real slug or ids. Ids go only in selectedIds. Screens marked `unserved` (Documents) send no context.",
+        "Closing the sheet (onDisappear) stops the turn.",
+        "«Нов разговор» clears conversationId.",
+        "VoiceOver reads a streaming answer as ONE element labelled «Пиша отговора…».",
+        "UsageEvents.assistantAsked is recorded when a question is sent."
+      ],
+      "iosFiles": ["Agrent/Assistant/AssistantAPI.swift", "Agrent/Assistant/AssistantModels.swift", "Agrent/Assistant/AssistantStore.swift", "Agrent/Assistant/AssistantSheet.swift", "Agrent/Assistant/AssistantText.swift", "Agrent/API/APIClient.swift (eventStream)"],
+      "iosTests": ["Tests/AssistantTests.swift (27 tests)", "Tests/AssistantStreamTests.swift", "Tests/RouteContractTests.swift", "Tests/ClientHeaderTests.swift"],
+      "iosPlatformApis": ["URLSession.bytes(for:) on a separate stream session", "AsyncThrowingStream", "SwiftUI .sheet with presentationDetents", "UIAccessibility announcements"],
+      "androidApproach": "Use OkHttp with okhttp-sse, or a hand-written line reader over a ResponseBody source exposed as a Kotlin Flow<AssistantEvent>, on its own OkHttpClient with readTimeout set to 0. The stream must still go through the shared header interceptor and the 401 refresh. Use a ModalBottomSheet with partial and full expansion, and an AssistantViewModel that holds a sealed TurnPhase state machine. Port AssistantStore's ending rules one for one, and port its tests as JVM unit tests over fixture event sequences. Cancel the stream's coroutine Job when the sheet is dismissed.",
+      "size": "XL",
+      "dependsOn": ["HTTP client with client headers, token refresh and 426 handling", "Feature flags store", "Bulgarian copy catalogue (UserMessage)", "Page context mapping from nav routes to web templates"],
+      "roleOrFlagGating": "Flag assistant.enabled. The server enforces the per-tenant AI budget (AI_BUDGET_EXCEEDED arrives as a halt or an error)."
+    },
+    {
+      "name": "Provisional streamed answer and Markdown block rendering",
+      "purpose": "Show the answer as it arrives without flashing half-built markup. Then render the final text as readable blocks: headings, lists, tables, dividers.",
+      "screens": ["Answer body inside the assistant sheet"],
+      "endpoints": [],
+      "rules": [
+        "Deltas are applied in seq order. A gap in seq STALLS the visible text until the final `answer` event fixes it.",
+        "restarted=true replaces the accumulated text instead of appending to it.",
+        "The visible text holds back an unclosed **, an odd backtick, and a trailing partial table row that starts with |.",
+        "Block parser: paragraph; heading; bullets (`- `, `* `, `• `); numbered items (1–2 digits plus . or )); table; divider (---, ***, ___).",
+        "A 2-column table renders as label/value rows. Wider tables render as one card per row.",
+        "Inline Markdown is rendered with LINKS STRIPPED. Links come only from the structured `links` array.",
+        "Spoken (accessibility) text drops the markup characters."
+      ],
+      "iosFiles": ["Agrent/Assistant/AssistantStream.swift", "Agrent/Assistant/AssistantAnswer.swift"],
+      "iosTests": ["Tests/AssistantStreamTests.swift", "Tests/AssistantAnswerTests.swift", "Tests/RichTextTests.swift"],
+      "iosPlatformApis": ["AttributedString(markdown:) with inlineOnlyPreservingWhitespace", "SwiftUI Grid and VStack layouts"],
+      "androidApproach": "Port AssistantStream and the block parser as pure Kotlin (JVM-testable), not a general Markdown library. A library would turn links into clickable spans and would render tables differently from iOS. Render inline bold, italic and code with buildAnnotatedString, and build a Compose tree per block. Give each block a contentDescription made from the markup-free text.",
+      "size": "M",
+      "dependsOn": ["Assistant sheet and streaming turn"],
+      "roleOrFlagGating": "Same as the assistant."
+    },
+    {
+      "name": "Assistant answer links",
+      "purpose": "Links in the answer take the user to the screen they name (a record, a tab, a menu surface or the soil guide) and close the sheet when needed.",
+      "screens": ["Link buttons under the answer", "Soil guide opened over the sheet"],
+      "endpoints": [],
+      "rules": [
+        "AssistantLink{route, label}: the /t/<farm> prefix is stripped, and the rest is resolved with PushLink and the bar or menu surface table.",
+        "/knowledge/soil opens SoilGuideView over the sheet. The sheet stays open.",
+        "A bar or menu surface goes through router.open(surface:). A record goes through router.open(screen). Both close the sheet (.closesForRoutes()).",
+        "A link that does not resolve is not shown."
+      ],
+      "iosFiles": ["Agrent/Assistant/AssistantModels.swift (AssistantLink)", "Agrent/Assistant/AssistantSheet.swift", "Agrent/Core/PushLink.swift", "Agrent/Tabs/AppRoute.swift"],
+      "iosTests": ["Tests/AssistantTests.swift", "Tests/SoilGuideTests.swift", "Tests/PushLinkTests.swift", "Tests/AppRouterTests.swift"],
+      "iosPlatformApis": ["SwiftUI NavigationStack router"],
+      "androidApproach": "Write one route parser, shared by the assistant links, push links and app links, that maps a web path to a Navigation Compose destination. Dismiss the sheet before navigating, except for the soil guide, which is pushed as a full-screen dialog over the sheet.",
+      "size": "M",
+      "dependsOn": ["Deep link and push link router", "Soil guide"],
+      "roleOrFlagGating": "Links go only to screens the role can open. The router applies the same MECHANISATOR confinement as everywhere else."
+    },
+    {
+      "name": "Assistant proposals into entry forms",
+      "purpose": "The assistant can propose a treatment, an activity or a cost. One tap opens the matching entry form pre-filled for the user to check and save. The assistant never saves anything itself.",
+      "screens": ["Proposal button «Отвори в «Нов запис»» (treatment and activity)", "Proposal button «Отвори разхода» (cost), which opens InvoiceReviewView", "TreatmentEntryFlow pre-filled after the sheet closes"],
+      "endpoints": [],
+      "rules": [
+        "proposal = {kind: treatment|activity|cost, draft}.",
+        "Treatment draft fields: kind, occurredOn, productName, fertilizerName, doseValue (WireDecimal), targetNote, phenophase, pppRegistrationNo, quarantinePeriodDays, applicationTechnique, chosenParcels[{id, label, crop}], doseUnitLabel.",
+        "Activity draft fields: kind, occurredOn, harvestKg. Cost draft fields: category, amount, incurredOn, supplier, description, commodityCanonical.",
+        "A date in the future is clamped to today.",
+        "An unknown kind, or a draft that does not decode, shows NO button. It is never an error.",
+        "The button needs the write right (people.user.mayWrite).",
+        "The entry flow opens only after the sheet has finished dismissing."
+      ],
+      "iosFiles": ["Agrent/Assistant/AssistantProposal.swift", "Agrent/Assistant/AssistantSheet.swift", "Agrent/Assistant/AssistantLauncher.swift"],
+      "iosTests": ["Tests/AssistantProposalTests.swift", "Tests/AssistantCompleteTreatmentTests.swift", "Tests/WireDecimalTests.swift"],
+      "iosPlatformApis": ["SwiftUI sheet onDismiss sequencing"],
+      "androidApproach": "Decode the draft with kotlinx.serialization using a polymorphic or sealed decoder with lenient per-field defaults. Carry the prefill through a navigation result or a shared ViewModel, and open the treatment, activity or cost flow after the sheet's hide animation finishes. Decimals are BigDecimal parsed from strings, never Double.",
+      "size": "M",
+      "dependsOn": ["Assistant sheet and streaming turn", "Treatment entry flow (journal area)", "Activity entry (journal area)", "Invoice review / cost entry (costs area)"],
+      "roleOrFlagGating": "assistant.enabled, and mayWrite (OWNER, ADMIN, EDITOR). READER and AUDITOR see the answer but no button."
+    },
+    {
+      "name": "Assistant document download",
+      "purpose": "When the answer offers a document (the farm campaign diary, a block register, or one treatment's ДНЕВНИК entry), a button generates the PDF and opens a preview.",
+      "screens": ["AssistantDocumentButton under the answer", "PDF preview (Quick Look)"],
+      "endpoints": [
+        "POST /api/t/{slug}/reports/campaign-diary?campaign={YYYY-YYYY+1} — farm-campaign, PDF response (postForDocument)",
+        "POST /api/t/{slug}/locations/{id}/farm-record — block-register, body {from, to}, PDF response",
+        "GET /api/t/{slug}/journal/treatments/{handle}/farm-record — treatment (treatmentGroupId), PDF response"
+      ],
+      "rules": [
+        "document kinds: farm-campaign {campaign}, block-register {locationId, from, to}, treatment {treatmentGroupId}.",
+        "No write right is needed: these are reads, and the server files nothing.",
+        "The response must start with %PDF, otherwise it is shown as «Сървърът не върна PDF документ…».",
+        "The file goes to a temp folder with complete file protection and is removed when the sheet closes. A campaign build can take a minute or more, so a spinner is shown.",
+        "Empty-period copy is reused from FarmRecordAPI."
+      ],
+      "iosFiles": ["Agrent/Assistant/AssistantDocument.swift", "Agrent/Assistant/AssistantDocumentButton.swift", "Agrent/API/FarmRecordAPI.swift", "Agrent/API/TreatmentAPI.swift"],
+      "iosTests": ["Tests/AssistantDocumentTests.swift", "Tests/FarmRecordTests.swift", "Tests/RouteContractTests.swift"],
+      "iosPlatformApis": ["QLPreviewController", "FileManager with completeFileProtection"],
+      "androidApproach": "Download into cacheDir/farm-record, check the %PDF magic bytes, and open the file through FileProvider with ACTION_VIEW. Alternatively, render it in-app with androidx.pdf or PdfRenderer, which avoids handing the file to another app. Delete the file when the preview closes and on sign-out. Use a long read timeout for the campaign build.",
+      "size": "M",
+      "dependsOn": ["Assistant sheet and streaming turn", "Farm record / ДНЕВНИК PDF (journal area)", "Secure temp-file preview helper"],
+      "roleOrFlagGating": "assistant.enabled. Any role that can read the journal."
+    },
+    {
+      "name": "Assistant promotions",
+      "purpose": "Show sponsored product promotions that the server attached to the answer, labelled as advertising (DSA Art 26) and with the regulatory safety wording shown in full (Art 66).",
+      "screens": ["Promotion cards under the answer"],
+      "endpoints": [],
+      "rules": [
+        "Fields: id, company, product, details, validTo, safetyWording.",
+        "Decoding is lossy per item. A promotion whose safetyWording cannot be read is DROPPED, never shown without it.",
+        "Header «Промоция от {company}».",
+        "«до …» uses BgDate.dayMonth, or BgDate.full when the year differs from the current one."
+      ],
+      "iosFiles": ["Agrent/Assistant/AssistantPromotion.swift", "Agrent/Assistant/AssistantSheet.swift"],
+      "iosTests": ["Tests/AssistantPromotionTests.swift", "Tests/BgDateTests.swift"],
+      "iosPlatformApis": ["SwiftUI"],
+      "androidApproach": "Write a lossy list deserializer that skips bad elements (a custom KSerializer that decodes each element through runCatching). Shared Bulgarian date formatting goes through one BgDate port.",
+      "size": "S",
+      "dependsOn": ["Assistant sheet and streaming turn", "BgDate formatter port"],
+      "roleOrFlagGating": "assistant.enabled"
+    },
+    {
+      "name": "Assistant background keep-alive",
+      "purpose": "Keep an answer streaming when the user briefly switches apps. Without it, iOS killed the stream at 4.7 s (owner report, 2026-11-01, agri-saas #2681).",
+      "screens": [],
+      "endpoints": [],
+      "rules": [
+        "beginBackgroundTask while a turn is streaming. That gives about 30 s of grace. The task ends when the turn ends.",
+        "If the stream still dies, the lostMidAnswer copy applies."
+      ],
+      "iosFiles": ["Agrent/Assistant/AssistantKeepAlive.swift"],
+      "iosTests": [],
+      "iosPlatformApis": ["UIApplication.beginBackgroundTask / endBackgroundTask"],
+      "androidApproach": "Android does not suspend the process within seconds of going to the background. Running the stream in viewModelScope, or in an application-scoped coroutine tied to the turn, usually survives a short app switch. The Doze limits and process death do not. Do not add a foreground service unless measured. Recommended: application-scoped turn state, so a returning Activity re-attaches to it. Test with background → wait 20 s → foreground on a real device.",
+      "size": "S",
+      "dependsOn": ["Assistant sheet and streaming turn"],
+      "roleOrFlagGating": "assistant.enabled"
+    },
+    {
+      "name": "Parcel risk analysis",
+      "purpose": "From a parcel's history screen, ask the assistant to explain the parcel's risk. The app writes the question from the readings it already has, and the answer streams in a dedicated sheet.",
+      "screens": ["RiskAnalysisSheet (auto-sends on open)", "Entry button on ParcelHistoryView"],
+      "endpoints": ["POST /api/t/{slug}/assistant/stream — pageContext {route: \"/t/[tenantSlug]/parcels/[parcelId]\", selectedIds: [parcelId]}"],
+      "rules": [
+        "RiskAnalysisQuestion.text is built from: risk readings, within-field spread, the weakest area, rain, the moisture note, the trend, the crop (CommodityName.freeText), the area in дка, 3 seasons, 3 operations and the last weed walk.",
+        "The question is sent automatically. The user does not type it.",
+        "Same turn state machine and endings as the main sheet."
+      ],
+      "iosFiles": ["Agrent/Assistant/RiskAnalysisSheet.swift", "Agrent/Locations/ParcelHistoryView.swift"],
+      "iosTests": ["Tests/RiskAnalysisTests.swift", "Tests/RiskTrendTests.swift", "Tests/RiskWithinFieldTests.swift", "Tests/AssistantTests.swift", "Tests/PathEncodingTests.swift"],
+      "iosPlatformApis": ["SwiftUI sheet"],
+      "androidApproach": "Reuse the assistant ViewModel with an initial question and no composer. RiskAnalysisQuestion becomes a pure Kotlin function with golden-string tests copied from iOS.",
+      "size": "M",
+      "dependsOn": ["Assistant sheet and streaming turn", "Parcel history and risk readings (map/locations area)", "CommodityName port"],
+      "roleOrFlagGating": "assistant.enabled, and whatever role can open parcel history."
+    },
+    {
+      "name": "Assistant memory — remembered points",
+      "purpose": "Profile screen «Какво помни Агрент» where the user sees, edits and forgets what the assistant has remembered about them.",
+      "screens": ["AssistantMemoryView section «Запомнено»", "Edit-point sheet (max 280 characters)", "Forget-all confirmation dialog", "Undo bar"],
+      "endpoints": [
+        "GET /api/account/assistant-memory → {facts:[{id, text, rememberedAt}]}",
+        "PATCH /api/account/assistant-memory/{id} — body {text}",
+        "DELETE /api/account/assistant-memory/{id} — a 404 counts as success",
+        "DELETE /api/account/assistant-memory — forget all"
+      ],
+      "rules": [
+        "Rows whose text looks like a ciphertext envelope (regex ^v[0-9]+:[A-Za-z0-9+/=_-]{16,}$) are hidden.",
+        "Forget = hide the row → 5-second undo window → DELETE. If the DELETE fails, the row comes back with a failure message. Pending forgets are flushed when the screen disappears (ForgettableList).",
+        "Forget-all needs a confirmation dialog. After it, a VoiceOver announcement.",
+        "Nothing is cached on disk."
+      ],
+      "iosFiles": ["Agrent/Assistant/AssistantMemoryAPI.swift", "Agrent/Assistant/AssistantMemoryStore.swift", "Agrent/Assistant/AssistantMemoryView.swift", "Agrent/Assistant/ForgettableList.swift", "Agrent/Account/ProfileView.swift"],
+      "iosTests": ["Tests/AssistantMemoryTests.swift (25 tests)", "Tests/FixtureSeamTests.swift", "Tests/RouteContractTests.swift"],
+      "iosPlatformApis": ["SwiftUI List with swipeActions", "confirmationDialog", "UIAccessibility.post(.announcement)"],
+      "androidApproach": "Use a LazyColumn with SwipeToDismissBox and a Snackbar with an Undo action. The window must be timed by a ViewModel coroutine, not by the Snackbar's duration, and must flush in onCleared and on screen exit. Port ForgettableList as a generic Kotlin class with unit tests.",
+      "size": "M",
+      "dependsOn": ["Profile screen", "Feature flags store", "Undo-window helper"],
+      "roleOrFlagGating": "The profile entry needs BOTH assistant.enabled AND assistant.memory. It is person-scoped (account), not farm-scoped."
+    },
+    {
+      "name": "Past assistant conversations",
+      "purpose": "List earlier assistant conversations, open one to read it and continue it, and forget one or all of them.",
+      "screens": ["AssistantMemoryView section «Минали разговори»", "PastConversationSheet (transcript plus continue)"],
+      "endpoints": [
+        "GET /api/account/assistant-conversations → {conversations:[{id, opening, lastTurnAt, turns}]}",
+        "GET /api/account/assistant-conversations/{id} → {id, items:[{role: user|assistant, text}], truncated}",
+        "DELETE /api/account/assistant-conversations/{id} — a 404 counts as success",
+        "DELETE /api/account/assistant-conversations — forget all"
+      ],
+      "rules": [
+        "Opening a conversation loads the transcript, and the assistant store is resumed with that conversationId. The next question continues it.",
+        "Ciphertext envelopes are hidden, as for points.",
+        "The same hide-then-forget undo pattern and forget-all confirmation as points.",
+        "Not cached."
+      ],
+      "iosFiles": ["Agrent/Assistant/PastConversationSheet.swift", "Agrent/Assistant/AssistantMemoryAPI.swift", "Agrent/Assistant/AssistantMemoryStore.swift", "Agrent/Assistant/AssistantStore.swift (resume)"],
+      "iosTests": ["Tests/AssistantMemoryTests.swift", "Tests/FixtureSeamTests.swift"],
+      "iosPlatformApis": ["SwiftUI sheet"],
+      "androidApproach": "Same screen as the memory points. The transcript sheet reuses the assistant answer renderer for assistant turns. Resuming opens the assistant sheet with conversationId already set.",
+      "size": "M",
+      "dependsOn": ["Assistant memory — remembered points", "Assistant sheet and streaming turn"],
+      "roleOrFlagGating": "assistant.enabled AND assistant.memory"
+    },
+    {
+      "name": "Channels directory and unread badges",
+      "purpose": "Browse the public channels (crops, oblasts, inputs), see which ones the user has joined, unread counts and mute state, and open a channel, «За Вас» or search.",
+      "screens": ["ChannelsView directory grouped «Култури» / «Области» / «Торове, препарати и горива» / «Други»", "«За Вас» row", "Search field (search runs on submit)", "Unread badge in the app menu «contact» group (Канали)"],
+      "endpoints": ["GET /api/social/channels → {channels:[{id, key, nameBg, memberCount, slowModeSeconds, joined, banned, unreadCount, muted}]}"],
+      "rules": [
+        "Channels are person-scoped. The path has no tenant, and the list is the same under every farm.",
+        "Grouping is by KEY PREFIX: crop: → «Култури», oblast: → «Области», input: → «Торове, препарати и горива», anything else → «Други». An unknown prefix must not hide the channel.",
+        "Decoding is lossy per row.",
+        "ChannelUnreadStore refreshes at launch, on return to the foreground, on live `channel` frames and on list load. Sign-out resets it.",
+        "The menu shows the total of unread counts from channels that are joined and not muted.",
+        "«За Вас» is the name (owner ruling 2026-11-14: never «Активност»)."
+      ],
+      "iosFiles": ["Agrent/Channels/ChannelsAPI.swift", "Agrent/Channels/ChannelsView.swift", "Agrent/Channels/ChannelWords.swift", "Agrent/Channels/ChannelUnreadStore.swift", "Agrent/Design/AppMenu.swift", "Agrent/AgrentApp.swift"],
+      "iosTests": ["Tests/ChannelsTests.swift", "Tests/ChannelUnreadTests.swift", "Tests/FixtureSeamTests.swift", "Tests/RouteContractTests.swift", "Tests/SignOutHygieneTests.swift"],
+      "iosPlatformApis": ["SwiftUI List with sections", ".searchable(onSubmit)"],
+      "androidApproach": "A LazyColumn with stickyHeader groups and a Material3 SearchBar that searches on submit. ChannelUnreadStore becomes an application-scoped StateFlow singleton, which SessionReset clears. Refresh it from a ProcessLifecycleOwner ON_START observer and from the live-updates collector.",
+      "size": "M",
+      "dependsOn": ["Feature flags store", "Live updates SSE (/api/me/stream)", "Session reset registry", "App menu"],
+      "roleOrFlagGating": "Flag social.channels (production row ON since 2026-11-13). Person-scoped. Whether it is offered to MECHANISATOR follows the menu rules (check the AppMenu role filter)."
+    },
+    {
+      "name": "Channel feed",
+      "purpose": "Read a channel's posts newest first, page back through history, join or leave, mute, and see live arrivals.",
+      "screens": ["ChannelFeedView", "Join / leave button (leaving needs confirmation)", "Mute toggle with a note shown once", "Note for a banned member", "ChannelPostRow (author «Име, Ферма» or «Вие», «Въпрос» / «Решен въпрос» badges, reply count, media placeholder)"],
+      "endpoints": [
+        "GET /api/social/channels/{id}?limit=50[&before={iso}&beforeId={id}]",
+        "POST /api/social/channels/{id}/join; DELETE /api/social/channels/{id}/join",
+        "POST /api/social/channels/{id}/mute; DELETE /api/social/channels/{id}/mute",
+        "POST /api/social/channels/{id}/read — empty body; the server stamps the time"
+      ],
+      "rules": [
+        "The page cursor is instant PLUS id. Using the instant alone dropped posts with tied timestamps (backend 2, 2026-11-15).",
+        "If a refreshed newest page does not overlap what is held (newestLeavesGap), it REPLACES the list instead of leaving a silent gap (#677).",
+        "Polls every 30 s while visible, and also refreshes on live `channel` frames for this channel.",
+        "Marks read when a newer post is shown, and only for members.",
+        "Leaving warns that rejoining starts fresh: the read cursor and mute are lost because the membership row is deleted.",
+        "A removed post (deleted, removed by moderation, or auto-hidden, all collapsed into `deleted`) shows no author and an empty body. Its place is kept so replies still have a parent.",
+        "A banned member can read but sees the ban note and gets no composer."
+      ],
+      "iosFiles": ["Agrent/Channels/ChannelsView.swift", "Agrent/Channels/ChannelsAPI.swift", "Agrent/Channels/ChannelWords.swift"],
+      "iosTests": ["Tests/ChannelsTests.swift", "Tests/ChannelPagingTests.swift", "Tests/ChannelUnreadTests.swift"],
+      "iosPlatformApis": ["SwiftUI ScrollView/List", "scenePhase", "Task-based polling"],
+      "androidApproach": "A LazyColumn with a keyset pager written by hand. Paging 3 RemoteMediator is overkill and makes the gap-replace rule hard to express. Poll with repeatOnLifecycle(STARTED), and collect live frames filtered by kind=channel and the channel id. Keep merge, dedupe and replace in a pure Kotlin reducer, and port ChannelPagingTests to it.",
+      "size": "L",
+      "dependsOn": ["Channels directory and unread badges", "Live updates SSE (/api/me/stream)"],
+      "roleOrFlagGating": "social.channels. Reading is public to any signed-in person. Posting needs membership and no ban (enforced by server RLS)."
+    },
+    {
+      "name": "Channel thread, replies and resolved questions",
+      "purpose": "Open a post's thread, read and add replies, and let the asker mark a question resolved.",
+      "screens": ["ChannelThreadView (parent post plus replies, oldest first)", "Resolve toggle (asker only)", "«Пиши на {farm}» button"],
+      "endpoints": [
+        "GET /api/social/channel-posts/{postId}/replies?limit=50[&after={cursor}]",
+        "GET /api/social/channel-posts/{postId} → {post, channelId, parentPostId}",
+        "POST /api/social/channel-posts/{postId}/replies — header Idempotency-Key; body {body, alsoToChannel, tenantSlug}",
+        "PUT /api/social/channel-posts/{postId}/resolved — body {resolved}"
+      ],
+      "rules": [
+        "Replies are merged by id (repliesRefreshed) and do not duplicate.",
+        "Only the asker can resolve. The server answers CHANNEL_NOT_THE_ASKER otherwise.",
+        "«Също изпрати в канала» (alsoToChannel) also writes a top-level copy.",
+        "tenantSlug is the farm the post is attributed to. The server checks it against an ACTIVE membership.",
+        "«Пиши на {farm}» is shown only with social.direct-messages, when the author has a farmHandle, and when the post is not mine."
+      ],
+      "iosFiles": ["Agrent/Channels/ChannelThreadView.swift", "Agrent/Channels/ChannelsAPI.swift"],
+      "iosTests": ["Tests/ChannelsTests.swift", "Tests/ChannelPagingTests.swift", "Tests/ChannelMediaTests.swift"],
+      "iosPlatformApis": ["SwiftUI"],
+      "androidApproach": "A thread screen in Navigation Compose with its own ViewModel and keyset-after paging. Reuse the post row composable.",
+      "size": "M",
+      "dependsOn": ["Channel feed", "Channel composer", "DM conversation opener («Пиши»)"],
+      "roleOrFlagGating": "social.channels. Resolve is for the asker only. «Пиши» also needs social.direct-messages."
+    },
+    {
+      "name": "Channel composer and public display name",
+      "purpose": "Write a post or a question in a channel, or a reply in a thread. Before the first post, offer to publish a display name so posts read «Иван, ЗК Победа» and not just the farm.",
+      "screens": ["ChannelComposer sheet (text, POST/QUESTION toggle, photo, voice)", "Display-name prompt with «Не сега»"],
+      "endpoints": [
+        "POST /api/social/channels/{id}/posts — header Idempotency-Key, minted ONCE per composed message (#676); body {body, kind: POST|QUESTION, tenantSlug}",
+        "GET /api/social/profile → {displayName, published}",
+        "PUT /api/social/profile — body {displayName}; setting a name PUBLISHES it"
+      ],
+      "rules": [
+        "Maximum body length is 4000.",
+        "The idempotency key is reset when the text, the photo or the recording changes, and is reused on a retry of the same content.",
+        "Interactive dismiss is disabled while the composer has content.",
+        "A QUESTION cannot carry media. Replies are text only.",
+        "«Не сега» is remembered per user in UserDefaults key channels.namePromptSkipped.{userId}.",
+        "Slow mode (slowModeSeconds), a ban and a refused mention come back as error codes. The composer must keep the text on failure."
+      ],
+      "iosFiles": ["Agrent/Channels/ChannelThreadView.swift (ChannelComposer)", "Agrent/Channels/ChannelsAPI.swift"],
+      "iosTests": ["Tests/ChannelsTests.swift", "Tests/ChannelMediaTests.swift", "Tests/IdempotentRetryTests.swift"],
+      "iosPlatformApis": ["interactiveDismissDisabled", "UserDefaults"],
+      "androidApproach": "A ModalBottomSheet with confirmValueChange that refuses to hide while there is a draft. Keep the idempotency key in the ViewModel as a UUID derived from the draft state. Store the name-prompt skip in DataStore, keyed per user, and clear it on sign-out only if iOS does too (it does not: the key is per-user and survives).",
+      "size": "M",
+      "dependsOn": ["Channel feed", "Shared idempotency-key helper"],
+      "roleOrFlagGating": "social.channels. Must be a joined, unbanned member."
+    },
+    {
+      "name": "Photo and voice-note posts",
+      "purpose": "Post a photo or a voice note of up to 2 minutes to a channel. Members can view photos and play voice notes in the thread.",
+      "screens": ["Photo picker in the composer", "Voice recorder (record/stop/play, 2:00 limit)", "ChannelAttachmentView (photo viewer, voice player with position)"],
+      "endpoints": [
+        "POST /api/social/channels/{id}/media — multipart, file field `photo` or `voice`, fields `body` and `durationMs`, header Idempotency-Key",
+        "GET /api/social/channel-posts/{postId}/attachment — members only; a non-member gets a 404 by design"
+      ],
+      "rules": [
+        "Photos are RE-ENCODED (ScanPDF.compressed path: max side 2000, JPEG quality 0.7) so that EXIF, including GPS, is stripped.",
+        "Voice: AAC mono, 22.05 kHz, 64 kbps, .m4a, maximum 120 s and 1.5 MB.",
+        "Before upload, ChannelMedia.carriesLocation walks the MP4 box tree looking for ©xyz or loci atoms and refuses a file that has them.",
+        "Microphone permission is asked on the first record.",
+        "Attachment bytes stay in memory only and are never written to disk or a cache.",
+        "Feed rows show a placeholder. The media itself shows only in the thread."
+      ],
+      "iosFiles": ["Agrent/Channels/ChannelsAPI.swift (ChannelMedia)", "Agrent/Channels/VoiceNote.swift", "Agrent/Channels/ChannelAttachmentView.swift", "Agrent/Channels/ChannelThreadView.swift"],
+      "iosTests": ["Tests/ChannelMediaTests.swift", "Tests/PrivacyManifestTests.swift"],
+      "iosPlatformApis": ["PhotosPicker", "AVAudioRecorder", "AVAudioPlayer", "AVAudioSession", "NSMicrophoneUsageDescription", "UIImage JPEG re-encode"],
+      "androidApproach": "Use the Photo Picker (ActivityResultContracts.PickVisualMedia). Decode with ImageDecoder or BitmapFactory with inSampleSize, then re-compress to JPEG 70 with max side 2000. That drops all EXIF. Record with MediaRecorder: MPEG_4 container, AAC encoder, mono, 22050 Hz, 64 kbps, and setMaxDuration(120_000). Check the MP4 for ©xyz and loci: MediaRecorder writes location only if setLocation is called, but port the box walker anyway as a guard. Play with Media3 ExoPlayer from a ByteArray data source, with no file. Request RECORD_AUDIO at runtime, and add a manifest permission with a Bulgarian rationale.",
+      "size": "L",
+      "dependsOn": ["Channel composer and public display name", "Multipart upload in the HTTP client"],
+      "roleOrFlagGating": "social.channels. Members only for both upload and download."
+    },
+    {
+      "name": "Machine-written channel cards",
+      "purpose": "Render the server's NEWS, LISTING, SCHEME and EVENT cards in channel feeds.",
+      "screens": ["CardFace inside ChannelPostRow"],
+      "endpoints": [],
+      "rules": [
+        "NEWS {title, url, source, publishedAt}; LISTING {listingId, commodity, quantityTonnes and pricePerTonne as decimal STRINGS, priceCurrency}; SCHEME {title, authority, closesOn (a day), url}; EVENT {title, startsAt, place, url}.",
+        "Only http and https links open.",
+        "Listing line uses Decimal formatting in the bg locale and CommodityName for the commodity.",
+        "Deadline and event-start copy comes from ChannelWords. An unknown card kind falls back to the post body.",
+        "A card can never be created by the client."
+      ],
+      "iosFiles": ["Agrent/Channels/ChannelsAPI.swift (cards)", "Agrent/Channels/ChannelsView.swift (CardFace)", "Agrent/Channels/ChannelWords.swift"],
+      "iosTests": ["Tests/ChannelCardTests.swift", "Tests/CommodityNameTests.swift"],
+      "iosPlatformApis": ["SFSafariViewController via InAppBrowser"],
+      "androidApproach": "A sealed Card type with a lenient decoder. Open links in Custom Tabs after a scheme check. Use BigDecimal plus a NumberFormat for the bg locale.",
+      "size": "S",
+      "dependsOn": ["Channel feed", "CommodityName port", "In-app browser (Custom Tabs)"],
+      "roleOrFlagGating": "social.channels"
+    },
+    {
+      "name": "«За Вас» (mentions and replies)",
+      "purpose": "One list of posts that mention the user or reply to their posts, across all channels. Each row opens the right thread.",
+      "screens": ["ForYouView"],
+      "endpoints": ["GET /api/social/activity?limit=50[&before={iso}&beforeId={id}] → {items:[{post, channelId, channelNameBg, reason: mention|reply, parentPostId}], hasMore}"],
+      "rules": [
+        "Keyset paging on instant plus id, as in the feed.",
+        "A row opens the parent thread when parentPostId is set, otherwise the post's own thread.",
+        "Muted channels are honoured by the server."
+      ],
+      "iosFiles": ["Agrent/Channels/ForYouView.swift", "Agrent/Channels/ChannelsAPI.swift"],
+      "iosTests": ["Tests/ForYouTests.swift", "Tests/PushLinkTests.swift"],
+      "iosPlatformApis": ["SwiftUI List"],
+      "androidApproach": "Same keyset pager and post row as the feed, with a channel-name header per row.",
+      "size": "M",
+      "dependsOn": ["Channel feed", "Channel thread, replies and resolved questions"],
+      "roleOrFlagGating": "social.channels"
+    },
+    {
+      "name": "Channel search",
+      "purpose": "Search posts in the user's joined channels or in all channels, newest first.",
+      "screens": ["Search results in the channels directory (scope picker: joined/all)"],
+      "endpoints": ["GET /api/social/channel-search?q={q}&scope=joined|all&limit=50[&before={iso}&beforeId={id}] → {hits, hasMore, scope}"],
+      "rules": [
+        "Minimum 2 characters. Shorter queries get SEARCH_TOO_SHORT (400) and the client must not send them.",
+        "Results are newest first, with no relevance ranking. The headers say so.",
+        "A generation counter drops results of superseded queries."
+      ],
+      "iosFiles": ["Agrent/Channels/ChannelSearch.swift", "Agrent/Channels/ChannelWords.swift"],
+      "iosTests": ["Tests/ChannelSearchTests.swift"],
+      "iosPlatformApis": [".searchable"],
+      "androidApproach": "Material3 SearchBar. Run the search with flatMapLatest so a new query cancels the old one, which replaces the generation counter. Keyset paging.",
+      "size": "M",
+      "dependsOn": ["Channels directory and unread badges"],
+      "roleOrFlagGating": "social.channels"
+    },
+    {
+      "name": "Channel permalinks and push deep links",
+      "purpose": "Push notifications and shared links open «За Вас», a channel, or a specific post inside its thread.",
+      "screens": ["ChannelLinkView (resolves a post to its thread)"],
+      "endpoints": ["GET /api/social/channel-posts/{postId}", "GET /api/social/channels/{id}?limit=50 (fallback search, up to 4 pages)"],
+      "rules": [
+        "PushLink order matters: /t/{slug}/channels/for-you must be parsed BEFORE /t/{slug}/channels/{id}[?post=], and both before /t/{slug}/channels/{id}/posts/{postId}.",
+        "The {slug} is only the recipient's navigation shell. Channels have no tenant.",
+        "A permalink to a reply resolves to its parent thread. If the post cannot be fetched directly, the app looks for it in up to 4 feed pages."
+      ],
+      "iosFiles": ["Agrent/Channels/ChannelLinkView.swift", "Agrent/Core/PushLink.swift", "Agrent/Tabs/AppRoute.swift"],
+      "iosTests": ["Tests/PushLinkTests.swift (16 tests)", "Tests/ChannelsTests.swift", "Tests/ForYouTests.swift"],
+      "iosPlatformApis": ["UNUserNotificationCenter userInfo link", "Universal/app links"],
+      "androidApproach": "FCM data message → PendingIntent with the web path → the shared route parser. Use Navigation Compose deep links only behind the parser, because the ordering rule must stay explicit. Port PushLinkTests as table-driven JVM tests.",
+      "size": "M",
+      "dependsOn": ["Deep link and push link router", "Push notifications (FCM registration)", "Channel thread, replies and resolved questions"],
+      "roleOrFlagGating": "social.channels"
+    },
+    {
+      "name": "Channel morning digest opt-in",
+      "purpose": "A switch on the profile screen to receive a 07:15 Sofia-time push recap of channel activity.",
+      "screens": ["Toggle on ProfileView"],
+      "endpoints": ["PUT /api/account/channel-digest — body {optIn} → {optIn}", "GET /api/auth/me (channelDigestOptIn field)"],
+      "rules": [
+        "The initial state comes from /me channelDigestOptIn. There is no GET on the digest route.",
+        "The switch flips optimistically and rolls back with an alert on failure.",
+        "It adds a recap and suppresses nothing. Delivery is by push, not email."
+      ],
+      "iosFiles": ["Agrent/Channels/ChannelDigest.swift", "Agrent/Account/ProfileView.swift"],
+      "iosTests": ["Tests/ChannelDigestTests.swift", "Tests/RouteContractTests.swift"],
+      "iosPlatformApis": ["SwiftUI Toggle"],
+      "androidApproach": "A Switch in a ListItem, with an optimistic StateFlow and a rollback that shows an AlertDialog.",
+      "size": "S",
+      "dependsOn": ["Profile screen", "Current-user (/api/auth/me) store", "Push notifications (FCM registration)"],
+      "roleOrFlagGating": "social.channels"
+    },
+    {
+      "name": "ChatKit shared chat engine",
+      "purpose": "One chat engine used by direct messages and exchange threads. It handles polling, merge and paging, idempotent sends, read marking, tombstones, the rate-limit pause, speakers and bubbles.",
+      "screens": ["ChatConversation (timeline plus composer)", "MessageBubble", "ChatComposer (arrow send button «Изпрати съобщението», pause line)"],
+      "endpoints": [],
+      "rules": [
+        "Protocols: ChatTransport (load page, older page, send, mark read, retract), ChatPage, ChatMessage.",
+        "Polls every 5 s while visible. A running-loops counter prevents double loops. On 429 it backs off through RateLimitGate, and the composer shows UserMessage.rateLimited (RateLimitPause.messages is the farm-wide message budget).",
+        "Merge by id. Sort by (createdAt, id). A newest page that does not overlap REPLACES the list. An older page with no new ids ends paging. Tombstones keep their position.",
+        "MessageSendKeys: one key per (thread, trimmed text), reused on retry, cleared after any 201.",
+        "MessageBody: limit 4000, counted in UTF-16 units. The counter shows from 3600.",
+        "ReadMarking: mark after the first load, then on any arrival from someone else, only while visible. Refetch when readAt is after the newest message shown.",
+        "ChatPolicy outcomeUnknown (timeout, lost connection, 5xx) shows «Не е ясно дали съобщението е изпратено. Изпратете го отново — няма да бъде получено два пъти.» and keeps the draft.",
+        "MessageSpeaker: me, colleague or counterparty. displayName filters out blank names, cipher envelopes and the app's own speaker words.",
+        "Bubble text is verbatim (never Markdown) and is one accessibility element. Retract is in the context menu.",
+        "No ResponseCache. Chat never touches disk.",
+        "Haptics come from the screen (writeFeedback), not from the engine."
+      ],
+      "iosFiles": ["Agrent/ChatKit/ChatEngine.swift", "Agrent/ChatKit/ChatTransport.swift", "Agrent/ChatKit/ChatPage.swift", "Agrent/ChatKit/ChatMessage.swift", "Agrent/ChatKit/MessageBody.swift", "Agrent/ChatKit/ReadMarking.swift", "Agrent/ChatKit/MessageSendKeys.swift", "Agrent/ChatKit/ChatPolicy.swift", "Agrent/ChatKit/MessageSpeaker.swift", "Agrent/ChatKit/ChatConversation.swift", "Agrent/ChatKit/ChatComposer.swift", "Agrent/ChatKit/MessageBubble.swift"],
+      "iosTests": ["Tests/ExchangeMessagingTests.swift (49 tests)", "Tests/ExchangeMessagingScreenTests.swift (41)", "Tests/PrivateConversationsTests.swift (19)", "Tests/ChatKitBoundaryTests.swift", "Tests/MessagingLayoutTests.swift", "Tests/HapticSiteTests.swift", "Tests/RateLimitTests.swift", "Tests/RetryAfterTests.swift"],
+      "iosPlatformApis": ["SwiftUI ScrollViewReader", "contextMenu", "Task-based polling", "scenePhase"],
+      "androidApproach": "Write a pure Kotlin chat-engine module with a ChatTransport interface and a reducer for merge, paging and tombstones. Run the poll loop with repeatOnLifecycle(RESUMED). Count length as String.length, which is UTF-16 code units on the JVM like iOS, so 4000 matches exactly. The Compose UI is a LazyColumn with reverseLayout=true, and the composer uses imePadding(). Port ChatKitBoundaryTests as a Gradle module-dependency check: the chat module must not import exchange or DM code.",
+      "size": "L",
+      "dependsOn": ["HTTP client with rate-limit (429/Retry-After) handling", "Bulgarian copy catalogue (UserMessage)", "Shared idempotency-key helper"],
+      "roleOrFlagGating": "None of its own. The DM and exchange screens apply their own gates."
+    },
+    {
+      "name": "Direct-message inbox merged into «Съобщения»",
+      "purpose": "Show personal direct-message conversations in the same «Съобщения» inbox as exchange threads, newest first, with personal and unread chips.",
+      "screens": ["ExchangeInboxView rows from DirectInboxRow (chips «Лично», «Ново», «Чака вашия отговор»)"],
+      "endpoints": ["GET /api/social/inbox?source=dm → {items:[{source: \"dm\", id, lastMessageAt, unread, awaitingMyAnswer, title}]}"],
+      "rules": [
+        "source=dm is required. An unknown source is a 400. Never ask for both sources, because exchange rows come from the tenant-scoped exchange inbox.",
+        "InboxEntry.merged interleaves DM and exchange rows by time.",
+        "Rows that cannot be read are dropped. Cipher envelopes are never shown as titles.",
+        "ExchangeUnreadStore.unreadDirectIDs feeds the unread badge. Sign-out resets it.",
+        "awaitingMyAnswer is false on a request I opened and null-equivalent on exchange rows."
+      ],
+      "iosFiles": ["Agrent/DirectMessages/DirectMessagesAPI.swift", "Agrent/DirectMessages/DirectInboxRow.swift", "Agrent/Exchange/ExchangeInboxView.swift", "Agrent/Exchange/MessagingStores.swift"],
+      "iosTests": ["Tests/DirectMessagesTests.swift", "Tests/PrivateConversationsTests.swift", "Tests/FixtureSeamTests.swift (dm-inbox fixture)"],
+      "iosPlatformApis": ["SwiftUI List"],
+      "androidApproach": "Merge two Flows (the exchange inbox and the DM inbox) in the inbox ViewModel with a pure merge function. Port testTheInboxMergesBothKindsNewestFirst.",
+      "size": "M",
+      "dependsOn": ["Exchange messaging inbox (exchange area)", "ChatKit shared chat engine", "Feature flags store"],
+      "roleOrFlagGating": "Flag social.direct-messages. Person-scoped: the same list shows under every farm. The inbox host itself follows the exchange/messages gate (EXCHANGE module or the DM flag)."
+    },
+    {
+      "name": "Direct-message conversation and requests",
+      "purpose": "A one-to-one chat with a person who answers for a farm. A stranger's first message is a request that the other side accepts or declines.",
+      "screens": ["DirectConversationView (ChatConversation)", "Request notice with «Приеми» / «Откажи» (declining needs confirmation and is final)", "State notices (waiting for an answer, declined)"],
+      "endpoints": [
+        "GET /api/social/conversations/{id}[?before={olderCursor}] → {id, state: REQUEST|ACCEPTED|DECLINED, initiatedByUserId, olderCursor, messages:[{id, senderUserId, body?, createdAt, deletedAt?, attachment?}]}",
+        "POST /api/social/conversations/{id}/messages — body {body, idempotencyKey}; the key is in the BODY, not a header → {messageId, deduplicated}",
+        "POST /api/social/conversations/{id}/read — body {readAt: ISO time of the newest message SHOWN} → 204 (#675)",
+        "POST /api/social/conversations/{id}/respond — body {decision: ACCEPT|DECLINE} → {state}",
+        "DELETE /api/social/messages/{id} — retract; wired but HIDDEN on iOS (owner, 2026-11-13)"
+      ],
+      "rules": [
+        "mayCompose: true when ACCEPTED, and for my own REQUEST only until it holds its one message.",
+        "`mine` is worked out by comparing senderUserId with the current user's id.",
+        "A photo-only message shows «Снимка». A message is `deleted` only when deletedAt is set, never because the body is empty (#681).",
+        "Any 404 means the conversation is unavailable (ConversationAvailability). A person block is silent: it looks the same as not-found.",
+        "Live `dm` frames (tenantId \"person\") trigger a refresh. Polling runs only while scenePhase is active.",
+        "respond goes through chat.act, so the action and the reload are serialized."
+      ],
+      "iosFiles": ["Agrent/DirectMessages/DirectMessagesAPI.swift", "Agrent/DirectMessages/DirectChatTransport.swift", "Agrent/DirectMessages/DirectConversationStore.swift", "Agrent/DirectMessages/DirectConversationView.swift", "Agrent/Tabs/AppRoute.swift (directConversation)"],
+      "iosTests": ["Tests/DirectMessagesTests.swift", "Tests/PrivateConversationsTests.swift", "Tests/LiveUpdatesTests.swift", "Tests/RouteContractTests.swift"],
+      "iosPlatformApis": ["SwiftUI", "scenePhase", "confirmationDialog"],
+      "androidApproach": "A DirectChatTransport implements the ported ChatTransport. Put the request state machine in a ViewModel with a pure mayCompose(state, initiatedBy, me, count). Use an AlertDialog for a final decline. Read-mark with the newest-shown createdAt, never System.currentTimeMillis.",
+      "size": "L",
+      "dependsOn": ["ChatKit shared chat engine", "Live updates SSE (/api/me/stream)", "Current-user (/api/auth/me) store"],
+      "roleOrFlagGating": "social.direct-messages. Person-scoped. Opening is limited to 5 per hour (DM_OPEN_LIMIT)."
+    },
+    {
+      "name": "DM conversation opener («Пиши»)",
+      "purpose": "Start or reopen a direct conversation with a farm, from a channel post or a public farm page.",
+      "screens": ["«Пиши на {farm}» in a channel thread", "«Пиши» on PublicFarmView"],
+      "endpoints": ["POST /api/social/conversations — body {handle} → {conversationId, state}; idempotent, 5 per hour"],
+      "rules": [
+        "Addressed by farm HANDLE. The server resolves it to the farm's oldest ACTIVE OWNER.",
+        "Idempotent: it returns the existing conversation if there is one.",
+        "Hidden when the post is mine or the farm has no handle."
+      ],
+      "iosFiles": ["Agrent/DirectMessages/DirectConversationStore.swift (DirectConversationOpener)", "Agrent/Channels/ChannelThreadView.swift", "Agrent/PublicFarm/PublicFarmView.swift"],
+      "iosTests": ["Tests/DirectMessagesTests.swift", "Tests/PublicFarmTests.swift"],
+      "iosPlatformApis": ["SwiftUI"],
+      "androidApproach": "A small use case shared by both entry points, then navigate to the conversation destination. Show the rate-limit copy on 429.",
+      "size": "S",
+      "dependsOn": ["Direct-message conversation and requests", "Public farm page (social area)"],
+      "roleOrFlagGating": "social.direct-messages (plus social.channels when opened from a thread)"
+    },
+    {
+      "name": "Soil guide",
+      "purpose": "A cached, readable soil-knowledge guide with sources, under «Знания», also linked from assistant answers.",
+      "screens": ["SoilGuideView (sections with summary, points and sources)", "Source opened in the in-app browser"],
+      "endpoints": ["GET /api/t/{slug}/knowledge/soil-guide?lang=bg → {sections:[{id, title, summary, points[], sources[{id, title, publisher, year, url}]}]}"],
+      "rules": [
+        "Shown cache-first (CachedResource.loadShowingCacheFirst through ResponseCache, keyed by user and farm).",
+        "Sources open in SFSafariViewController.",
+        "Menu row under «Знания» for every role."
+      ],
+      "iosFiles": ["Agrent/Knowledge/SoilGuide.swift", "Agrent/Design/AppMenu.swift"],
+      "iosTests": ["Tests/SoilGuideTests.swift", "Tests/CacheFirstTests.swift", "Tests/ResponseCacheTests.swift", "Tests/AppRouterTests.swift"],
+      "iosPlatformApis": ["SFSafariViewController"],
+      "androidApproach": "A ResponseCache port (files in filesDir keyed by user and farm, cleared on sign-out) with stale-while-revalidate Flow emission. Open sources in Custom Tabs.",
+      "size": "S",
+      "dependsOn": ["ResponseCache (per user and farm disk cache)", "In-app browser (Custom Tabs)"],
+      "roleOrFlagGating": "All roles. No flag."
+    },
+    {
+      "name": "Library «Вдъхновение»",
+      "purpose": "A small library of licensed books grouped by use case, read chapter by chapter, available offline.",
+      "screens": ["InspirationView (shelves by use case)", "Book detail (summary, source and licence notes, chapters)", "Chapter reader (max width 640, selectable text, «Следваща глава»)"],
+      "endpoints": ["GET /api/library/books → {books:[{slug, title, author, translator, useCases[], summary, chapterCount, version}]}", "GET /api/library/books/{slug} → summary + {sourceNote, licenseNote, chapters:[{number, title, originalTitle, paragraphs[]}]}"],
+      "rules": [
+        "Shelves are by use case, with codes read case-insensitively: STRATEGY, MANAGEMENT, FARMING, NEGOTIATION, LEADERSHIP, otherwise «Други».",
+        "Cached with ResponseCache and ETag. OfflinePrefetch.warmLibrary pre-loads it.",
+        "Available to every role, including MECHANISATOR."
+      ],
+      "iosFiles": ["Agrent/Library/LibraryAPI.swift", "Agrent/Library/InspirationView.swift", "Agrent/Core/OfflinePrefetch.swift"],
+      "iosTests": ["Tests/LibraryTests.swift", "Tests/OfflinePrefetchTests.swift", "Tests/AppRouterTests.swift", "Tests/FixtureSeamTests.swift"],
+      "iosPlatformApis": ["SwiftUI textSelection", "URLSession with If-None-Match"],
+      "androidApproach": "A ResponseCache port with ETag (If-None-Match → 304). The reader is a LazyColumn constrained by widthIn(max = 640.dp) inside SelectionContainer. Prefetch with WorkManager or at launch.",
+      "size": "M",
+      "dependsOn": ["ResponseCache (per user and farm disk cache)", "Offline prefetch"],
+      "roleOrFlagGating": "Flag library.enabled. All roles, including MECHANISATOR."
+    },
+    {
+      "name": "Documents list and preview",
+      "purpose": "«Документи»: the farm's stored files with tombstones for removed ones, opened in a secure preview.",
+      "screens": ["DocumentsView list", "Tombstone rows «Само в Google Drive» / «Изтекъл срок» / «Изтрит на … от …»", "Quick Look preview"],
+      "endpoints": ["GET /api/t/{slug}/documents → {rows, truncated}", "GET /api/t/{slug}/documents/{id}/content (getForDocument)"],
+      "rules": [
+        "Never cached.",
+        "The preview is written to a temp file with complete file protection and deleted on close and on sign-out (PreviewFile.removeAll, #684).",
+        "DocumentSize uses binary units.",
+        "A manual delete clears the name on the tombstone.",
+        "Not for MECHANISATOR. READER and AUDITOR can view."
+      ],
+      "iosFiles": ["Agrent/Documents/ (DocumentsAPI, DocumentsStore, DocumentsView, DocumentRowText, PreviewFile)"],
+      "iosTests": ["Tests/DocumentsTests.swift (21 tests)", "Tests/NachaloBlocksTests.swift", "Tests/FixtureSeamTests.swift", "Tests/RouteContractTests.swift", "Tests/SignOutHygieneTests.swift"],
+      "iosPlatformApis": ["QLPreviewController", "FileManager completeFileProtection"],
+      "androidApproach": "Download to noBackupFilesDir/preview or cacheDir, which is app-private and outside backups. Show PDFs in-app with androidx.pdf (PdfViewerFragment) or PdfRenderer, and images with Coil from bytes. For other types use FileProvider with ACTION_VIEW and FLAG_GRANT_READ_URI_PERMISSION, accepting that another app may keep a copy. Delete in onDispose and on sign-out.",
+      "size": "M",
+      "dependsOn": ["Secure temp-file preview helper", "Session reset registry"],
+      "roleOrFlagGating": "Not MECHANISATOR. Every other role can view."
+    },
+    {
+      "name": "Document upload (scan, photo, file)",
+      "purpose": "Add documents by scanning paper into a PDF, picking a photo, or importing a file.",
+      "screens": ["Add menu: scan / photo / file", "VisionKit document camera", "Name field", "Upload warning when retention would expire files with no Drive copy"],
+      "endpoints": ["POST /api/t/{slug}/documents — multipart: file plus a `name` field; header Idempotency-Key, reused when retrying the same bytes"],
+      "rules": [
+        "Scanned pages become ONE PDF (ScanPDF: max side 2000, JPEG quality 0.7). If VisionKit is unavailable, use CameraPicker, then PhotosPicker.",
+        "File import limit is 100 MB. The multipart filename must be ASCII-safe.",
+        "UploadWarning is shown when retention is not NONE and Drive sync is off.",
+        "Upload needs mayWrite."
+      ],
+      "iosFiles": ["Agrent/Documents/ (DocumentUploads, ScanPDF, UploadWarning, DocumentsView)"],
+      "iosTests": ["Tests/DocumentsTests.swift", "Tests/IdempotentRetryTests.swift"],
+      "iosPlatformApis": ["VNDocumentCameraViewController", "UIImagePickerController (CameraPicker)", "PhotosPicker", "fileImporter", "UIGraphicsPDFRenderer"],
+      "androidApproach": "Use the ML Kit Document Scanner (GmsDocumentScanning, SCANNER_MODE_BASE with PDF output, or JPEG pages assembled with PdfDocument at the iOS size and quality limits). Use the Photo Picker, ActivityResultContracts.OpenDocument for files with a size check, and an OkHttp MultipartBody with an idempotency key kept per byte hash.",
+      "size": "L",
+      "dependsOn": ["Documents list and preview", "Multipart upload in the HTTP client", "Shared idempotency-key helper"],
+      "roleOrFlagGating": "mayWrite (OWNER, ADMIN, EDITOR). Not MECHANISATOR."
+    },
+    {
+      "name": "Documents retention, storage and Google Drive sync",
+      "purpose": "Owners and admins set how long files are kept, see storage used, switch on Drive sync, and connect a Google account through OAuth.",
+      "screens": ["Documents settings (retention picker, storage bar, Drive sync switch)", "Google consent in an ephemeral web session"],
+      "endpoints": [
+        "GET /api/t/{slug}/documents/settings → {retention, driveSync, google:{connected, accountEmail}, usedBytes, limitBytes, mayEdit}",
+        "PUT /api/t/{slug}/documents/settings — body {retention, driveSync}",
+        "POST /api/t/{slug}/admin/integrations/google/connect — body {client: \"ios\"} → {authorizeUrl}"
+      ],
+      "rules": [
+        "Retention values: P3M, P6M, P1Y (default), P2Y, P5Y, NONE.",
+        "Settings can be edited only when mayEdit is true (OWNER, ADMIN).",
+        "The consent runs in an EPHEMERAL ASWebAuthenticationSession. The callback is bg.agrent.app://integrations/google?result=connected or ?error=, with error codes access_denied, insufficient_scope, state_expired, state_invalid, token_exchange_failed and not_admin.",
+        "The server only takes the native branch when client === 'ios'. Any other value gets the WEB cookie flow, which cannot work in a separate browser."
+      ],
+      "iosFiles": ["Agrent/Documents/ (DocumentsSettings, GoogleDriveConnect, DriveSwitchText, DocumentRetention)"],
+      "iosTests": ["Tests/DocumentsTests.swift", "Tests/RouteContractTests.swift"],
+      "iosPlatformApis": ["ASWebAuthenticationSession (prefersEphemeralWebBrowserSession)", "Custom URL scheme bg.agrent.app"],
+      "androidApproach": "Open authorizeUrl in a Custom Tab, ideally an ephemeral one if the browser supports it (androidx.browser 1.9+ ephemeral browsing is not always available). Catch bg.agrent.app://integrations/google with an intent-filter on a singleTop Activity, or use AppAuth's RedirectUriReceiverActivity. SERVER CHANGE NEEDED: the connect route must accept client 'android', or a generic native value, to get the state-nonce branch.",
+      "size": "L",
+      "dependsOn": ["Documents list and preview", "Custom Tabs auth/return handling", "Server: native google connect for android"],
+      "roleOrFlagGating": "Settings view: all roles except MECHANISATOR. Editing and connecting: OWNER and ADMIN (admin.manage). Flag integrations.google for the connect."
+    },
+    {
+      "name": "Document delete with undo, and Drive copy",
+      "purpose": "Delete a document with a 5-second undo window, or copy it to Google Drive and follow the copy until it lands.",
+      "screens": ["Delete confirmation, then the undo bar", "Row action «Копирай в Drive» with a pending state"],
+      "endpoints": ["DELETE /api/t/{slug}/documents/{id}", "POST /api/t/{slug}/documents/{id}/drive-copy", "GET /api/t/{slug}/documents (poll)"],
+      "rules": [
+        "Delete: confirm → hide → 5-s undo (longer under VoiceOver or Switch Control, the assistedWindow) → DELETE. The undo task holds a STRONG reference so leaving the screen does not drop the delete (agrent-ios #672). It flushes on disappear.",
+        "While a Drive copy is PENDING, poll every 30 s for up to 10 minutes."
+      ],
+      "iosFiles": ["Agrent/Documents/ (DocumentRemoval, DocumentsStore)"],
+      "iosTests": ["Tests/DocumentsTests.swift", "Tests/TreatmentRemovalTests.swift (undo window pattern)"],
+      "iosPlatformApis": ["UIAccessibility.isVoiceOverRunning / isSwitchControlRunning"],
+      "androidApproach": "Run the undo timer in an application-scoped coroutine (not viewModelScope, or navigating away cancels the delete) with a NonCancellable commit. Lengthen the window when AccessibilityManager.isTouchExplorationEnabled, or when an accessibility service with switch feedback is on. Poll with a bounded coroutine.",
+      "size": "M",
+      "dependsOn": ["Documents list and preview", "Undo-window helper", "Documents retention, storage and Google Drive sync"],
+      "roleOrFlagGating": "mayWrite to delete. Drive copy needs Google connected and integrations.google."
+    },
+    {
+      "name": "Document to expenses (invoice read)",
+      "purpose": "Swipe a document to «Към разходи». The server reads it as an invoice and the cost review screen opens pre-filled.",
+      "screens": ["Leading swipe action «Към разходи»", "InvoiceReviewView"],
+      "endpoints": ["POST /api/t/{slug}/grain/costs/invoice-scan — multipart with field documentId (the server reads the stored bytes)"],
+      "rules": [
+        "NOT retried automatically: reading an invoice spends the farm's AI budget.",
+        "UsageEvents.invoiceScanned is recorded."
+      ],
+      "iosFiles": ["Agrent/Calculator/InvoiceScan.swift", "Agrent/API/CalculatorAPI.swift", "Agrent/Documents/DocumentsView.swift"],
+      "iosTests": ["Tests/InvoiceTests.swift", "Tests/DocumentsTests.swift"],
+      "iosPlatformApis": ["swipeActions(edge: .leading)"],
+      "androidApproach": "A start-to-end SwipeToDismissBox action, or a row overflow menu so the action is reachable without a gesture. Call it once, then navigate to the ported invoice review.",
+      "size": "S",
+      "dependsOn": ["Documents list and preview", "Invoice review / cost entry (costs area)"],
+      "roleOrFlagGating": "mayWrite. Costs module availability."
+    },
+    {
+      "name": "Report content and block a person (not on iOS)",
+      "purpose": "File a DSA Art 16 notice about a channel post or a direct message, and block a person. The server has both. iOS has neither in the channel or DM surfaces (it has only the exchange farm-level block).",
+      "screens": ["(Proposed) «Сигнализирай» in the post or message menu with a reason list", "(Proposed) «Блокирай потребителя» in the conversation menu"],
+      "endpoints": ["POST /api/social/reports — subject kinds include CHANNEL_POST and DIRECT_MESSAGE", "GET /api/social/reports", "POST|DELETE|GET /api/social/blocks — flag social.person-blocks; DELETE takes a BODY, not a path id"],
+      "rules": [
+        "Reporting is a legal duty and is never flag-gated. Blocking is behind social.person-blocks.",
+        "A block is silent to the blocked person (they get not-found). The blocker keeps their history.",
+        "Do NOT ship either without an owner decision. It would be a parity divergence from iOS."
+      ],
+      "iosFiles": ["(none — gap; Agrent/Exchange/ConversationView.swift has only the exchange farm block)"],
+      "iosTests": [],
+      "iosPlatformApis": [],
+      "androidApproach": "Defer until the owner rules. If built, file the matching iOS issue so both clients move together.",
+      "size": "M",
+      "dependsOn": ["Channel thread, replies and resolved questions", "Direct-message conversation and requests"],
+      "roleOrFlagGating": "Reports: none (legal duty). Blocks: social.person-blocks."
+    }
+  ],
+  "crossCutting": [
+    "SSE client. The assistant POSTs an event stream on its own session with no read timeout. The stream refreshes the token once on 401. 204 is 'off' and 426 is 'client too old'. Only data: lines are read, and each payload's own `type` names the event. LiveUpdates reads GET /api/me/stream with reconnect backoff from 5 s doubling to 300 s, stops in the background, and does not reconnect after a 204. Build one SSE reader for both, preferably on OkHttp, which the skeleton lacks: it uses HttpURLConnection.",
+    "Live frames {kind: notification|channel|dm|listing, id, tenantId}. channel and dm frames carry the sentinel tenantId \"person\" and must NEVER be filtered by farm membership.",
+    "Feature-flag store from /api/auth/me featureFlags, re-read on return to the foreground: assistant.enabled, assistant.memory, social.channels, social.direct-messages, library.enabled, integrations.google. An absent flag means OFF.",
+    "Every request goes through the client-header stamp: X-Agrent-Client android/<major>.<minor> and x-agrent-client-version <contract>. Stream and multipart requests are included. 426 means the client is too old.",
+    "Idempotency keys: channels send them as an Idempotency-Key HEADER, DMs send them in the JSON BODY (idempotencyKey), and documents send a header reused for the same bytes. A key is minted once per composed message and reset when the content changes.",
+    "Person-scoped versus farm-scoped. /api/social/* and /api/account/* have no tenant, so the same lists show under every farm. Farm-scoped paths use /api/t/{slug}/. The slug in a push link to a channel or DM is only the navigation shell.",
+    "Disk rules: chat, DMs, channel attachments and assistant memory never touch disk. Only the soil guide and the library use the per-user, per-farm ResponseCache. Document and PDF previews go to protected temp files that are deleted on close and on sign-out.",
+    "SessionReset on sign-out clears ChannelUnreadStore, ExchangeUnreadStore unread DM ids, LiveUpdates, preview files, the assistant conversation and ResponseCache. Android needs one registry that a test checks covers every singleton.",
+    "SessionEpoch: a result that lands after sign-out or an account switch is dropped.",
+    "Undo window: 5 s, longer under assistive technology, flushed on exit. The commit must survive navigation (the strong-self lesson from agrent-ios #672).",
+    "Lossy per-row decoding throughout: a bad row is dropped and never fails the whole list. Ciphertext envelopes (^v[0-9]+:...) are hidden wherever free text is shown.",
+    "Bulgarian-only UI: error text through a UserMessage port (Cyrillic, ending with a full stop), BgDate for every date, CommodityName, Plural.bg, MetaSeparator for the interpunct. A server message is shown only if it is a Bulgarian sentence.",
+    "Accessibility: iOS uses accessibilityInputLabels for Voice Control. Android has no equivalent, so use contentDescription and stateDescription for TalkBack, and keep every gesture action (swipe, long-press) also reachable as a visible control.",
+    "Rate limits: 429 with Retry-After goes through RateLimitGate and the composer pause copy. DM opens are limited to 5 per hour.",
+    "Outward-facing writes ship UNFIRED. Never post to a channel, send a DM, open a conversation, upload a document or connect Google from development, CI or screenshot runs. Fixtures must be synthetic: no real names, farms, conversations or emails.",
+    "Deep links and push: one web-path parser for push links, assistant links and app links, with the iOS ordering rules. FCM replaces APNs, and that needs server support for Android push tokens."
+  ],
+  "traps": [
+    {
+      "trap": "A seq gap in answer_delta must stall the visible text, and restarted must replace it.",
+      "evidence": "Agrent/Assistant/AssistantStream.swift; Tests/AssistantStreamTests.swift",
+      "androidImplication": "Appending deltas as they arrive shows garbled text after a dropped or reordered chunk. Port the reducer exactly, with the hold-back of unclosed ** and backticks and of a partial table row."
+    },
+    {
+      "trap": "A refusal REMOVES an answer already shown. A halt KEEPS it, and with no final answer the streamed text becomes the answer.",
+      "evidence": "Agrent/Assistant/AssistantStore.swift (turn endings)",
+      "androidImplication": "Treating both as 'error' either shows a refused answer or throws away a valid partial one. Copy the iOS tests as fixtures."
+    },
+    {
+      "trap": "There is no `error` SSE event. A stream that closes without an ending means 'interrupted', and a network loss after the stream opened means 'lostMidAnswer'.",
+      "evidence": "AssistantStore.swift; AssistantModels.swift event list",
+      "androidImplication": "OkHttp's EventSourceListener.onFailure fires for both cases. Track whether the stream opened and whether an ending was seen, and map IOException subtypes (SocketTimeoutException, UnknownHostException, ConnectException) to lostMidAnswer."
+    },
+    {
+      "trap": "pageContext.route is a WEB TEMPLATE such as /t/[tenantSlug]/journal, never a real path. conversationId is omitted, not sent as null, until the server names one.",
+      "evidence": "Agrent/Assistant/AssistantModels.swift",
+      "androidImplication": "kotlinx.serialization's default encodeDefaults or explicitNulls behaviour can send \"conversationId\": null. Set explicitNulls = false. Map Compose routes to web templates in one table, and do not use the real slug."
+    },
+    {
+      "trap": "AssistantKeepAlive exists because iOS killed the stream at 4.7 s after an app switch.",
+      "evidence": "Agrent/Assistant/AssistantKeepAlive.swift; agri-saas #2681",
+      "androidImplication": "Do not copy it blindly with a foreground service, because the Play policy restricts foreground-service types. Hold the turn in an application-scoped scope and test background and resume on a device."
+    },
+    {
+      "trap": "A channel page cursor is instant PLUS id. Using the instant alone dropped posts with tied timestamps.",
+      "evidence": "Agrent/Channels/ChannelsAPI.swift (before & beforeId); backend 2, 2026-11-15",
+      "androidImplication": "A Paging 3 keyed on a timestamp would repeat the bug. Use a composite key."
+    },
+    {
+      "trap": "A refreshed newest page that does not overlap what is held must REPLACE the list, or a silent gap appears.",
+      "evidence": "ChannelsView.swift newestLeavesGap (#677); ChatEngine merge rule",
+      "androidImplication": "A naive 'prepend new items' loses posts after a long background spell. Keep the rule in a pure reducer with tests."
+    },
+    {
+      "trap": "DM mark-read sends the newest SHOWN message's time, not the phone clock. Channel mark-read sends an empty body and the server stamps the time.",
+      "evidence": "DirectMessagesAPI.swift read {readAt} (#675); ChannelsAPI.swift POST /read",
+      "androidImplication": "Using System.currentTimeMillis marks unseen messages as read when the phone clock runs ahead."
+    },
+    {
+      "trap": "The DM send idempotency key is in the JSON BODY. Channels and documents use the Idempotency-Key HEADER.",
+      "evidence": "DirectMessagesAPI.swift send; Tests/DirectMessagesTests.swift testTheSendBodyCarriesItsKey; ChannelsAPI.swift posts",
+      "androidImplication": "One generic interceptor that only adds a header would make every DM retry a duplicate."
+    },
+    {
+      "trap": "A photo-only DM has a NULL body and is not deleted. A message is deleted only when deletedAt is set.",
+      "evidence": "DirectMessagesAPI.swift shownBody(hasPhoto:) (#681); Tests/DirectMessagesTests.swift testAPhotoWithNoCaptionIsAMessageNotATombstone",
+      "androidImplication": "Checking `body.isNullOrEmpty()` to decide tombstones shows photos as deleted."
+    },
+    {
+      "trap": "Live channel and dm frames carry tenantId \"person\".",
+      "evidence": "Agrent/Core/LiveUpdates.swift; agri-saas realtime bus notes",
+      "androidImplication": "Filtering frames by the active farm's tenantId drops every channel and DM update."
+    },
+    {
+      "trap": "Push-link parse order: /channels/for-you before /channels/{id}, which comes before /channels/{id}/posts/{postId}.",
+      "evidence": "Agrent/Core/PushLink.swift; Tests/PushLinkTests.swift",
+      "androidImplication": "Navigation Compose deep-link patterns match `for-you` as a channel id. Use an explicit ordered parser."
+    },
+    {
+      "trap": "The undo commit must survive leaving the screen.",
+      "evidence": "TreatmentRemoval and DocumentRemoval strong-self (agrent-ios #672)",
+      "androidImplication": "viewModelScope is cancelled on navigation, so the delete never happens while the UI showed it as done. Use an application scope plus NonCancellable, and flush on exit."
+    },
+    {
+      "trap": "Photos must be re-encoded to strip EXIF, and voice notes must not carry location atoms.",
+      "evidence": "ChannelThreadView composer uses ScanPDF.compressed; ChannelMedia.carriesLocation (©xyz / loci)",
+      "androidImplication": "Uploading the Photo Picker's original bytes sends GPS coordinates. Always decode and re-compress."
+    },
+    {
+      "trap": "Message length is counted in UTF-16 units (4000; counter from 3600).",
+      "evidence": "Agrent/ChatKit/MessageBody.swift",
+      "androidImplication": "Kotlin String.length is already UTF-16, which matches. Do not switch to codePointCount or grapheme counting, or the limit diverges from the server."
+    },
+    {
+      "trap": "Google Drive connect only takes the native branch for client === 'ios'.",
+      "evidence": "agri-saas src/app/api/t/[tenantSlug]/admin/integrations/google/connect/route.ts lines 21-79; NATIVE_RETURN_URI = 'bg.agrent.app://integrations/google' in native-state.ts",
+      "androidImplication": "Android sending client 'android' gets the web cookie flow, which never returns to the app. A server change is needed first. The return URI is shared with iOS, so the Android intent-filter must claim the same scheme."
+    },
+    {
+      "trap": "Assistant promotions without readable safetyWording must be dropped.",
+      "evidence": "Agrent/Assistant/AssistantPromotion.swift; Tests/AssistantPromotionTests.swift",
+      "androidImplication": "Default-valuing missing fields with kotlinx.serialization would show a pesticide promotion without its legal wording."
+    },
+    {
+      "trap": "PARITY.md is partly stale for this area. It says the answer is 'ONE answer event, never a token stream' and that the mentions inbox and mute are not built. The code has answer_delta (#587), «За Вас» and mute.",
+      "evidence": "agrent-ios PARITY.md around lines 255-308 versus Agrent/Assistant/AssistantStream.swift and Agrent/Channels/ForYouView.swift",
+      "androidImplication": "Plan from the code and the server spec, not from PARITY.md prose."
+    },
+    {
+      "trap": "Server routes exist that iOS does not use: DM photos and reactions, reports and person blocks.",
+      "evidence": "agri-saas src/app/api/social/conversations/[id]/photos, messages/[id]/photo, messages/[id]/reactions, social/reports, social/blocks; no iOS callers",
+      "androidImplication": "Building from the OpenAPI spec alone would create features iOS does not have. Mirror iOS unless the owner rules otherwise."
+    },
+    {
+      "trap": "Writes in this area are outward-facing.",
+      "evidence": "agrent-ios CLAUDE.md house rule 'Outward-facing writes ship unfired'",
+      "androidImplication": "Screenshot tests and instrumented tests must use fixture transports. No test may POST to a real channel, DM, document or Google connect endpoint."
+    }
+  ],
+  "openQuestions": [
+    {
+      "question": "Should Android add reporting («Сигнализирай») and person blocking for channel posts and DMs, which iOS does not have?",
+      "why": "DSA Art 16 makes reporting a legal duty, and the server supports both. But the goal is to mirror iOS, and adding them only on Android makes the two clients diverge.",
+      "options": ["Mirror iOS: build neither", "Build both on Android and file iOS parity issues", "Build reporting only (the legal duty), and defer blocking"],
+      "recommended": "Mirror iOS for v1, and file a shared issue to add reporting to both clients together."
+    },
+    {
+      "question": "How should Android keep an assistant answer alive across a short app switch?",
+      "why": "iOS needed beginBackgroundTask. On Android the process usually survives, but a foreground service has Play-policy cost.",
+      "options": ["Application-scoped turn coroutine, no service", "A short-lived dataSync foreground service while streaming", "Accept the loss and show lostMidAnswer"],
+      "recommended": "Application-scoped turn coroutine, verified on a device. Add a service only if the device test fails."
+    },
+    {
+      "question": "Should the Android Google Drive connect wait for a server change that accepts client 'android', or should the server branch on any native client?",
+      "why": "Without it, Drive connect cannot work on Android, and the return scheme is shared with iOS.",
+      "options": ["The server accepts 'android' explicitly", "The server accepts any value other than 'web' as native", "Leave Drive connect off on Android (web only)"],
+      "recommended": "The server accepts 'android' explicitly. It is the smallest change and keeps the allowlist reasoning."
+    },
+    {
+      "question": "Should Android use the ML Kit Document Scanner (Google Play services) for «Документи» scanning?",
+      "why": "It is the closest match to VisionKit but needs Play services, and phones without them would need the fallback.",
+      "options": ["ML Kit Document Scanner with a camera/photo fallback", "CameraX plus a custom crop", "Photo and file only, no scanner"],
+      "recommended": "ML Kit Document Scanner with the same fallback chain as iOS (camera, then photo picker)."
+    },
+    {
+      "question": "Do voice notes ship in the first Android channels release?",
+      "why": "Recording, the location-atom check, size limits and playback are the most platform-heavy part of the channels work.",
+      "options": ["Ship with text and photos first, voice in a later subphase", "Ship everything together"],
+      "recommended": "Text and photos first, voice in a separate later subphase with its own hardening."
+    },
+    {
+      "question": "Should Android show DM photos and reactions, which the server supports and iOS does not?",
+      "why": "iOS shows «Снимка» for a photo-only message and has no reactions, so Android users would get a different experience.",
+      "options": ["Mirror iOS («Снимка» placeholder, no reactions)", "Render DM photos through /api/social/messages/{id}/photo"],
+      "recommended": "Mirror iOS."
+    },
+    {
+      "question": "Should DM retract stay hidden on Android, as on iOS (owner, 2026-11-13)?",
+      "why": "The endpoint is wired on iOS but the control is hidden.",
+      "options": ["Hidden, like iOS", "Shown"],
+      "recommended": "Hidden, like iOS."
+    },
+    {
+      "question": "Which navigation host owns the assistant FAB on Android, and does MECHANISATOR see it?",
+      "why": "iOS shows it on farm screens with assistant.enabled, and MECHANISATOR is confined to a few screens.",
+      "options": ["Same screens as iOS (read from AppMenu and the router rules)", "Everywhere except MECHANISATOR"],
+      "recommended": "Same screens as iOS, derived from the iOS role filter."
+    },
+    {
+      "question": "How should Android preview documents and PDFs: in-app, or by handing them to another app?",
+      "why": "iOS keeps the file in a protected temp file shown in Quick Look. An Android ACTION_VIEW hands the file to another app, which may keep a copy.",
+      "options": ["In-app viewer (androidx.pdf or PdfRenderer for PDFs, images in Coil, others via ACTION_VIEW)", "Always ACTION_VIEW"],
+      "recommended": "In-app viewer for PDFs and images, ACTION_VIEW only for other types, with a note."
+    }
+  ]
+}

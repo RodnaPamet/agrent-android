@@ -1,0 +1,1446 @@
+{
+  "summary": "agrent-ios checks itself in four layers. (1) Unit tests: one XCTest target, AgrentTests, with 216 Swift files, 2768 test methods and about 46.9k lines. 751 of the methods are async, 116 files are @MainActor and 75 files read app source through #filePath. It runs in the only CI scheme. (2) A11yShots: an XCUITest screenshot harness (A11yShots/A11yShotsTests.swift, 40 methods, 186 captures) that runs only locally through scripts/a11y-shots.sh on the synthetic fixture seam. It is not in the CI scheme. (3) Two GitHub Actions jobs run on every PR and every master push (.github/workflows/ci.yml). A Linux 'guards' job makes 14 grep/Python checks; a macOS 'test' job builds, runs the tests, checks that at least one test ran, allows 0 source warnings and runs a Release-build seam scan against a Debug control. (4) Two weekly drift jobs check that every path the app builds still exists on agri-saas and that the copy agri-saas pins for the phone is still present. testflight.yml uploads every master merge that touches Agrent/** or project.yml to TestFlight and hands it to the public external group «Публичен линк». A Kotlin/Android port can keep the same shape almost one-to-one: a Linux guards job, a Linux build/test job, Robolectric/JVM tests for nearly everything, Roborazzi in place of A11yShots, an APK/AAB seam scan with a debug control, and a Play internal-track upload in place of TestFlight. It should also fix the one structural gap in iOS: there is no HTTP mock seam in Tests/ (6 files say so), so outgoing headers, idempotency keys and If-Match are verified by reading source text. On Android these should be runtime MockWebServer tests from day one. The existing /home/user/agrent-android skeleton (11 Kotlin files, JUnit4 dependency only, no tests, no .github) has none of this yet. Area note: costs, the calculator, insurance and invoices are assigned to 'market' (farm economics) in testFilesByArea.",
+  "testCategories": [
+    {
+      "category": "Source-reading guard and ratchet tests",
+      "description": "XCTest cases that open app source through #filePath. They strip comments with a shared stripper (SignOutHygieneTests.code()) and assert a structural rule: every URLRequest is stamped, no session bypasses NoURLCache, every singleton is reset at sign-out, every chart has a scrub, every Form is a PageForm, and so on. House style is a positive control in each scanner (113 test files mention a positive control, 375 occurrences), a tripwire that fails on an empty population, and mutation cases that prove the matcher. Most of these files are mixed: behaviour tests with a few source assertions where no runtime hook exists.",
+      "iosExamples": [
+        "Tests/ClientHeaderTests.swift",
+        "Tests/NoURLCacheTests.swift",
+        "Tests/SignOutHygieneTests.swift",
+        "Tests/RouteContractTests.swift",
+        "Tests/ChartScrubRatchetTests.swift",
+        "Tests/FormSurfaceTests.swift",
+        "Tests/ListChromeTests.swift",
+        "Tests/HapticSiteTests.swift",
+        "Tests/AppRouterTests.swift"
+      ],
+      "approxCount": 75,
+      "androidEquivalent": "Split by intent. Rules that were source-read only because iOS had no runtime seam (header stamping, idempotency keys, If-Match, cache bypass, request bodies) become runtime tests against MockWebServer or an OkHttp interceptor. Genuinely structural rules (every screen uses the house scaffold, no raw colours, singletons registered with SessionReset, charts have scrub) become Konsist tests or custom detekt/Android Lint rules. Each keeps a positive control, a zero-population tripwire and a mutation fixture.",
+      "androidToolchain": "Konsist + JUnit5 in a JVM test source set; detekt with a custom rule set module; Android Lint custom checks (lint-checks module, LintDetectorTest for mutation proofs); MockWebServer (okhttp3.mockwebserver) for the runtime replacements"
+    },
+    {
+      "category": "Wire-decode tests over recorded or synthetic fixtures",
+      "description": "Models decoded from bytes measured off the wire or built from the spec: inline JSON literals in most files, and fixture files under Tests/Fixtures loaded with Bundle(for:) in 43 files. 112 test files decode JSON. They pin lenient enums (LenientDecodable: an unknown value or null decodes to .unknown), optional fields the server may omit, decimal money, and three date shapes.",
+      "iosExamples": [
+        "Tests/ExchangeModelsTests.swift",
+        "Tests/LocationGeometryTests.swift",
+        "Tests/ItemsDecodeTests.swift",
+        "Tests/WireDecimalTests.swift",
+        "Tests/LogEntryTypeTests.swift",
+        "Tests/WorkItemSummaryTests.swift",
+        "Tests/PagedResponseTests.swift",
+        "Tests/CalculatorPayloadTests.swift"
+      ],
+      "approxCount": 112,
+      "androidEquivalent": "kotlinx-serialization decode tests over the SAME fixture bytes (vendored from agrent-ios with a recorded hash). Use a custom enum serializer with an UNKNOWN fallback, BigDecimal money read from the raw JSON number token, and java.time LocalDate vs Instant parsing. Mirror every iOS decode case so a field the iOS app tolerates is tolerated on Android too.",
+      "androidToolchain": "JUnit5, kotlinx-serialization-json, AssertK or Truth; fixtures as src/test/resources or a shared :fixtures module"
+    },
+    {
+      "category": "Spec-driven decoder tolerance",
+      "description": "Mutates fixtures key by key against the OpenAPI spec. DecoderToleranceTests removes or nulls every top-level key and compares the result with expectations seeded from the spec's required lists. DecodeToSpecTests holds the cases where the app was stricter than the spec or read the wrong shape.",
+      "iosExamples": [
+        "Tests/DecoderToleranceTests.swift",
+        "Tests/DecodeToSpecTests.swift"
+      ],
+      "approxCount": 8,
+      "androidEquivalent": "A JUnit5 @TestFactory that loads a vendored snapshot of agri-saas src/generated/openapi.json, generates an absent and a null variant for every key of every fixture, and asserts that decode succeeds exactly when the spec marks the key optional.",
+      "androidToolchain": "JUnit5 dynamic tests, kotlinx-serialization JsonElement manipulation"
+    },
+    {
+      "category": "Route contract and path encoding",
+      "description": "RouteContractTests enumerates every path builder and checks each built path against Tests/Contract/agri-saas-routes.txt (a vendored copy of agri-saas route-inventory.json, refreshed by scripts/refresh-agri-saas-routes.sh). Segments match by shape. It keeps pendingServerRoutes and requires them to still be pending, and asserts Tests/Contract/app-routes.txt is current for the Linux weekly job. A scanner proves every path literal is covered. PathEncodingTests asserts the bytes on the wire through APIClient.url(for:), including that '_' is never escaped (#122).",
+      "iosExamples": [
+        "Tests/RouteContractTests.swift",
+        "Tests/PathEncodingTests.swift"
+      ],
+      "approxCount": 19,
+      "androidEquivalent": "A JVM test in the :api module that enumerates every path builder (a sealed Route hierarchy makes enumeration total by construction). It checks each one against the same vendored agri-saas-routes.txt, writes an android app-routes.txt for a weekly Linux job, and asserts encoded bytes through OkHttp HttpUrl.",
+      "androidToolchain": "JUnit5, OkHttp HttpUrl, Konsist (to prove no path literal outside the builders)"
+    },
+    {
+      "category": "Fixture seam self-tests",
+      "description": "FixtureSeamTests checks the seam in both directions. The seam is off in an ordinary debug run. The launch argument cannot become a defaults key. The catalogue answers the app's own paths, including query-sensitive and cursor pages. Uncovered routes get no fixture. Fixture ids cross-reference each other. No messaging write path has a fixture. Every catalogued fixture decodes the way its screen reads it. A missing fixture is a failure, not an XCTSkip.",
+      "iosExamples": [
+        "Tests/FixtureSeamTests.swift"
+      ],
+      "approxCount": 16,
+      "androidEquivalent": "JVM tests in the debug variant over a FixtureInterceptor and FixtureCatalogue that live in src/debug. They prove the interceptor is inert without the launch extra, answers only GET, refuses writes with the same 501 WRITE_REFUSED envelope, and that every catalogued file decodes through the production decoder.",
+      "androidToolchain": "JUnit5 in testDebugUnitTest, OkHttp Interceptor + MockWebServer-free chain test, Robolectric for Intent extras"
+    },
+    {
+      "category": "Store, view-model and domain behaviour tests",
+      "description": "The bulk of the suite. Stores and pure models are driven with injected closures and seams, and every instant is passed in. Covers outbox replay and 426/429 handling, active-farm routing, cadastre search, trends series, treatment save and correction, the risk wording, and sign-out isolation between accounts. 751 async test methods; 116 files run on @MainActor.",
+      "iosExamples": [
+        "Tests/OutboxTests.swift",
+        "Tests/ActiveFarmTests.swift",
+        "Tests/CadastreSearchTests.swift",
+        "Tests/TrendsTests.swift",
+        "Tests/TreatmentSaveTests.swift",
+        "Tests/RateLimitTests.swift",
+        "Tests/SignOutHygieneTests.swift"
+      ],
+      "approxCount": 2000,
+      "androidEquivalent": "ViewModel and repository tests with fakes rather than mocks. Use kotlinx-coroutines-test runTest with StandardTestDispatcher and virtual time, an injected Clock (the iOS rule is that every instant is passed in), and Turbine for StateFlow/Flow emissions. Port each iOS test name as the behavioural spec.",
+      "androidToolchain": "JUnit5, kotlinx-coroutines-test, Turbine, AssertK; MockK only where a fake is impractical"
+    },
+    {
+      "category": "Outgoing request behaviour (runtime gap on iOS)",
+      "description": "There is NO URLProtocol or HTTP mock seam in Tests/. CostIdempotencyTests, FarmProfileLockTests, FieldOperationLinesTests, JournalFilterTests, NewsStoreTests and ResponseCacheTests each say so and fall back to reading source or injecting closures. As a result, the Idempotency-Key, If-Match, ETag revalidation and request-body contracts are proved by text, not by a request.",
+      "iosExamples": [
+        "Tests/CostIdempotencyTests.swift",
+        "Tests/FarmProfileLockTests.swift",
+        "Tests/FieldOperationLinesTests.swift",
+        "Tests/ResponseCacheTests.swift",
+        "Tests/JournalFilterTests.swift",
+        "Tests/NewsStoreTests.swift"
+      ],
+      "approxCount": 6,
+      "androidEquivalent": "Real request assertions. Run the production OkHttp client against MockWebServer and assert on RecordedRequest: both client headers on every request, the idempotency key reused across retries, a bare If-Match, the ETag revalidation, 426/429/503 and Retry-After handling, and no Cache-Control-driven disk cache.",
+      "androidToolchain": "okhttp3 MockWebServer, JUnit5, kotlinx-coroutines-test"
+    },
+    {
+      "category": "Hosted layout tests",
+      "description": "Five files mount SwiftUI in a UIHostingController or UIWindow and measure frames: chip scrolled into view, a prompt wrapping, a FieldRow's height and order, the news tape settling, and the conversation scrolling to its end.",
+      "iosExamples": [
+        "Tests/ExchangeMessagingScreenTests.swift",
+        "Tests/FieldRowLayoutTests.swift",
+        "Tests/MessagingLayoutTests.swift",
+        "Tests/NewsTapeLayoutTests.swift",
+        "Tests/PromptRoomTests.swift"
+      ],
+      "approxCount": 5,
+      "androidEquivalent": "Compose UI tests under Robolectric (createComposeRule) that assert node bounds, semantics and scroll position, including at fontScale 2.0.",
+      "androidToolchain": "androidx.compose.ui:ui-test-junit4 + Robolectric (JVM), Robolectric @Config(qualifiers) for density and font scale"
+    },
+    {
+      "category": "Design tokens and contrast",
+      "description": "VendoredTokensTests hash-checks Agrent/Design/Generated/Tokens.swift, which is generated in agri-saas, and includes a one-byte-edit control. PaletteTokenTests recomputes every WCAG ratio Palette.swift documents across the dark, light and «Слънце» (high-contrast light) arms, with controls at 21:1 and 1.71. AppThemeTests and SolidChromeTests check theme wiring and opaque bars.",
+      "iosExamples": [
+        "Tests/VendoredTokensTests.swift",
+        "Tests/PaletteTokenTests.swift",
+        "Tests/AppThemeTests.swift",
+        "Tests/SolidChromeTests.swift"
+      ],
+      "approxCount": 27,
+      "androidEquivalent": "A vendored Tokens.kt with a recorded sha256 and a sync script with --check, the equivalent of scripts/sync-design-tokens.sh. JVM tests recompute WCAG ratios for each palette arm, including the «Слънце» cascade (light plus high-contrast overrides).",
+      "androidToolchain": "JUnit5; Gradle check task for the hash; agri-saas generator change needed (no Kotlin emitter exists)"
+    },
+    {
+      "category": "Bulgarian text, dates and accessibility",
+      "description": "Dates are Bulgarian by declaration: BgDate, because the test phone reports AppleLocale en_BG. Commodity names go through CommodityName. Error text goes through UserMessage (Cyrillic, ending with a full stop). Other checks: letterform installation, soft hyphens, the MetaSeparator interpunct, spoken names with Cyrillic first, and haptics only on outcomes.",
+      "iosExamples": [
+        "Tests/BgDateTests.swift",
+        "Tests/CommodityNameTests.swift",
+        "Tests/AccessibilityTests.swift",
+        "Tests/BulgarianLetterformTests.swift",
+        "Tests/SoftHyphensTests.swift",
+        "Tests/ServerErrorTests.swift",
+        "Tests/AuthMessageTests.swift",
+        "Tests/HapticSiteTests.swift"
+      ],
+      "approxCount": 108,
+      "androidEquivalent": "A BgDate object that formats with an explicit Locale(\"bg\",\"BG\") and the Europe/Sofia zone, never Locale.getDefault(), tested under Robolectric with en-rBG and en-rUS qualifiers to prove independence. Compose semantics tests require contentDescription/stateDescription in Bulgarian. Run Accessibility Test Framework checks in the Compose/Robolectric tests.",
+      "androidToolchain": "JUnit5, Robolectric qualifiers, Compose ui-test semantics matchers, Accessibility Test Framework (accessibility-test-framework)"
+    },
+    {
+      "category": "Screenshot harness (A11yShots)",
+      "description": "An XCUITest target, AgrentA11yShots, in its own scheme. It launches the app with AGRENT_UITEST_FIXTURES and checks that the seam is active («Вход с Google» must be absent). It captures every screen across five variants (default dark, AX5 text size, contrast-high, light, «Слънце») plus AS-1 to AS-6 App Store screens, and is read-only by policy. It runs locally through scripts/a11y-shots.sh, which flips simctl ui settings, restores them on exit, refuses when more than one simulator is booted, fails on zero screenshots, and writes outside the repo. It never runs in CI.",
+      "iosExamples": [
+        "A11yShots/A11yShotsTests.swift",
+        "scripts/a11y-shots.sh"
+      ],
+      "approxCount": 40,
+      "androidEquivalent": "Roborazzi screenshot tests on Robolectric, driven by the same fixture catalogue. The matrix is fontScale 1.0/2.0 x night/day x high-contrast (the «Слънце» arm), plus Play Store screenshot captures. Because it runs on the JVM on Linux it can gate PRs with verify mode, which iOS cannot do cheaply.",
+      "androidToolchain": "Roborazzi (Gradle plugin + JUnit rule) + Robolectric Native Graphics + Compose ui-test"
+    },
+    {
+      "category": "Release-configuration tests",
+      "description": "PrivacyInfo.xcprivacy must declare every kind of data that leaves the phone, with reasons present in code. Sentry starts only from an https DSN, breadcrumbs keep no address, and events carry no person. Other checks: the APNs host per install, the TestFlight-style version string «0.1.0 (5.1)», and push registration per farm with no registration from a simulator.",
+      "iosExamples": [
+        "Tests/PrivacyManifestTests.swift",
+        "Tests/CrashReportingTests.swift",
+        "Tests/APNsEnvironmentTests.swift",
+        "Tests/AppVersionTests.swift",
+        "Tests/PushRegistrationTests.swift"
+      ],
+      "approxCount": 36,
+      "androidEquivalent": "Tests that read the merged AndroidManifest (permissions allowlist), assert Sentry init only with an https BuildConfig DSN and a beforeSend that strips user and IP, render versionName/versionCode the way Play names them, and register an FCM token per farm. Keep a Data safety form source-of-truth file checked against declared permissions and SDKs.",
+      "androidToolchain": "JUnit5 + Robolectric (PackageManager), a Gradle task over build/intermediates/merged_manifests, Sentry Android SDK test hooks"
+    },
+    {
+      "category": "CI helper self-tests and binary scans",
+      "description": "Python helpers with self-tests: revoke-run-certificate.py --self-test and distribute-external.py --self-test, run in the guards job. seam-scan.py checks a built product with nm -a and strings -a, using the Debug build as the control. check-app-bundle.py validates the processed Info.plist and the privacy manifest in the archive.",
+      "iosExamples": [
+        ".github/scripts/seam-scan.py",
+        ".github/scripts/check-app-bundle.py",
+        ".github/scripts/revoke-run-certificate.py",
+        ".github/scripts/distribute-external.py",
+        ".github/scripts/pick-simulator.py"
+      ],
+      "approxCount": 5,
+      "androidEquivalent": "A seam scan over the release APK/AAB: apkanalyzer dex packages, dexdump and string search for the seam class names, the launch-extra literal and fixture asset names, with the debug APK as the control that must contain them. An AAB/manifest checker covers applicationId, versionCode, no debuggable flag, the permissions allowlist and no cleartext. The Play upload helper gets a --self-test against a stub.",
+      "androidToolchain": "Python 3 scripts, Android SDK build-tools (apkanalyzer, aapt2, dexdump), bundletool"
+    }
+  ],
+  "ciJobs": [
+    {
+      "name": "Guards",
+      "workflowFile": ".github/workflows/ci.yml (job: guards)",
+      "trigger": "pull_request; push to master. Concurrency cancels superseded PR runs but never a master run. permissions: contents: read. runs-on: ubuntu-latest",
+      "whatItChecks": "14 grep/Python steps. (1) No credentials in the tree: GitHub PAT and OAuth prefixes, and JWT-shaped strings. (2) Dates go through BgDate. (3) Chart date axes label through BgDate (brace-matching parser; 0 blocks inspected fails). (4) Commodity names go through CommodityName. (5) Semantic colours come from Palette. (6) Vendored design tokens unmodified (scripts/sync-design-tokens.sh --check). (7) Sheet actions can be named aloud (accessibilityInputLabels count >= confirmation/cancellation slots; 0 slots fails). (8) The interpunct comes from MetaSeparator. (9) Farm paths come from FarmPath. (10) Every unit test target runs in CI (project.yml parse, both bundle.unit-test spellings). (11) The UI test seam is DEBUG-only (#if stack walker, exact isActive expression, dashless argument literal, Release exclusion under Release:, tripwires). (12) Generated files stay out of git. (13) revoke-run-certificate.py --self-test. (14) distribute-external.py --self-test.",
+      "androidPort": "Same Linux job. Grep/Python steps where a regex suffices; everything else as ./gradlew detekt lintDebug konsistTest. Android rules: no token or JWT strings (include google-services.json API keys, *.jks, keystore.properties); BgDate only (ban DateTimeFormatter.ofLocalizedDate, SimpleDateFormat and Locale.getDefault() outside BgDate.kt); CommodityName; colours only from the Palette object (ban Color.Red etc. and raw hex in composables); vendored Tokens.kt hash; every dialog's confirm/dismiss button carries a spoken label; MetaSeparator; FarmPath; every unit-test source set and module is wired into the CI task; the fixture seam lives only in src/debug (with tripwires); local.properties and build/ are untracked; Play helper --self-test."
+    },
+    {
+      "name": "Build and test",
+      "workflowFile": ".github/workflows/ci.yml (job: test)",
+      "trigger": "pull_request; push to master. runs-on: xcode-27",
+      "whatItChecks": "Select the newest released Xcode (beta/RC excluded by realpath). brew install xcodegen. Toolchain summary (warns if the major version is not 27). xcodegen generate. The callback URL scheme bg.agrent.app survived generation (plutil, grep -A6). pick-simulator.py. xcodebuild test -scheme Agrent with a result bundle. Report the test count (0 executed fails). No new warnings: source warnings matched by the .swift:L:C: warning: pattern, 0 allowed; tooling warnings reported only. The UI test seam cannot reach Release: Release simulator build plus seam-scan.py with the Debug product as control. Upload the xcresult (7 days).",
+      "androidPort": "ubuntu-latest, setup-java 17 and gradle/actions/setup-gradle, pinned by SHA. ./gradlew assembleDebug testDebugUnitTest lintDebug with Kotlin allWarningsAsErrors and lint warningsAsErrors (0 allowed). Parse the JUnit XML and fail on 0 executed. Check the merged manifest keeps the auth redirect scheme (bg.agrent.android) and App Links intent filters. assembleRelease (R8 on, unsigned or debug-signed) plus the seam scan with the debug APK as control. Optional Roborazzi verify. Upload test reports."
+    },
+    {
+      "name": "TestFlight",
+      "workflowFile": ".github/workflows/testflight.yml",
+      "trigger": "push to master with paths Agrent/** or project.yml; workflow_dispatch; tags v*. Concurrency group testflight with cancel-in-progress false. environment: testflight. runs-on: xcode-27. Timeout 60 min.",
+      "whatItChecks": "Commit is on master (merge-base --is-ancestor, #685). Credentials configured (ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 containing BEGIN PRIVATE KEY; APPLE_TEAM_ID variable). Select Xcode. SDK is iOS 27+ and not a beta. XcodeGen. Versions: MARKETING from project.yml, BUILD = run_number.run_attempt, a tag must equal v$MARKETING. Write the API key (umask 077). Build the Debug control. Archive with -allowProvisioningUpdates, cloud signing, DEVELOPMENT_TEAM and AGRENT_SENTRY_DSN from a secret. check-app-bundle.py. seam-scan.py on the archive. Export and upload (ExportOptions.plist app-store-connect, uploadSymbols). Sentry dSYM upload (continue-on-error). Revoke this run's development certificate (always). distribute-external.py to «Публичен линк» with Beta App Review and What to Test from the head commit. Remove the key. Keep logs only, never the archive (public repo).",
+      "androidPort": "play-internal.yml with the same triggers (paths app/**, build.gradle.kts, gradle/libs.versions.toml), concurrency group, protected 'play' environment and on-master check. Credentials: PLAY_SERVICE_ACCOUNT_JSON and UPLOAD_KEYSTORE_B64/passwords as secrets. versionName from one source and versionCode = run_number*100 + run_attempt. A tag must equal v$versionName. bundleRelease signed with the upload key (Play App Signing holds the app key). AAB checker and seam scan with the debug control. Upload the AAB and mapping.txt to the internal track through the Android Publisher API (helper script with --self-test). Sentry ProGuard mapping upload (continue-on-error). Release notes from the head commit. Delete the keystore and JSON from the runner. Keep logs only."
+    },
+    {
+      "name": "agri-saas routes drift (weekly)",
+      "workflowFile": ".github/workflows/agri-saas-routes.yml",
+      "trigger": "schedule Monday 06:17 UTC; workflow_dispatch (not on PRs)",
+      "whatItChecks": "Runs scripts/refresh-agri-saas-routes.sh into a temp file and diffs it against Tests/Contract/agri-saas-routes.txt. Every path in Tests/Contract/app-routes.txt that is ABSENT or RETIRED on the server is an error; pending paths are notices. pendingServerRoutes is read from the Swift source by regex and fails closed if not found. Any difference fails.",
+      "androidPort": "The same job in the Android repo against an android app-routes.txt written by the JVM route-contract test. The refresh script can be a copy of the iOS one (it reads agri-saas at a resolved SHA). Run it at a different minute so both repos' issues are distinguishable."
+    },
+    {
+      "name": "agri-saas mirrored copy drift (weekly)",
+      "workflowFile": ".github/workflows/agri-saas-mirrored-copy.yml",
+      "trigger": "schedule Monday 06:23 UTC; workflow_dispatch",
+      "whatItChecks": "scripts/check-mirrored-copy.sh: for each entry in agri-saas tests/guards/ios-mirrored-copy.json (13 labels, 134 strings, keyed by iOS file path under Agrent/), the file must exist (case-sensitive) and each text piece, split at {placeholder}s, must appear in it.",
+      "androidPort": "Needs an agri-saas android-mirrored-copy.json (or a per-client generalisation) keyed by Android string resource names or Kotlin files. Same check over res/values/strings.xml (default locale bg) with placeholder splitting (%1$s / {x})."
+    },
+    {
+      "name": "Dependabot (actions)",
+      "workflowFile": ".github/dependabot.yml",
+      "trigger": "monthly",
+      "whatItChecks": "github-actions ecosystem only; all actions are pinned by commit SHA. Swift packages (Sentry) are pinned by commit in project.yml and not bumped automatically.",
+      "androidPort": "github-actions plus gradle ecosystems (version catalog libs.versions.toml), monthly, grouped. Gradle wrapper checksum validation (gradle/actions/wrapper-validation) on every PR."
+    },
+    {
+      "name": "Local check (not CI)",
+      "workflowFile": "scripts/check.sh",
+      "trigger": "manual, before pushing (CLAUDE.md); DEVELOPER_DIR must point at Xcode",
+      "whatItChecks": "Build plus XCTest with the warnings gate copied verbatim from CI (ALLOWED=0); default destination iPhone 17. It skips the Guards job, so guard steps are run by hand.",
+      "androidPort": "scripts/check.sh calling ./gradlew check plus the guard script, so a local run covers both CI jobs. Single Gradle daemon with bounded jvmargs (the iOS note runs one xcodebuild at a time for memory)."
+    },
+    {
+      "name": "Accessibility screenshots (not CI)",
+      "workflowFile": "scripts/a11y-shots.sh",
+      "trigger": "manual; VARIANT= and ONLY= knobs",
+      "whatItChecks": "Runs AgrentA11yShots across the five variants on one booted simulator, exports attachments with xcresulttool, fails on zero screenshots, and restores device settings on exit.",
+      "androidPort": "./gradlew recordRoborazziDebug locally and verifyRoborazziDebug in CI (see open question on gating), output outside the repo or in a reviewed baseline directory."
+    }
+  ],
+  "guards": [
+    {
+      "name": "No credentials in the tree",
+      "rule": "No token- or JWT-shaped strings anywhere, fixtures included",
+      "mechanism": "CI grep for GitHub PAT/OAuth prefixes and the three-part eyJ JWT shape",
+      "iosFile": ".github/workflows/ci.yml (guards)",
+      "androidPort": "The same grep, plus *.jks/*.keystore, keystore.properties, service-account JSON (\"private_key\"), and google-services.json kept out of git or in a public-safe form"
+    },
+    {
+      "name": "Dates go through BgDate",
+      "rule": "No .formatted(.dateTime ...) outside Agrent/Design/BgDate.swift",
+      "mechanism": "CI grep with file allowlist",
+      "iosFile": ".github/workflows/ci.yml (guards); Agrent/Design/BgDate.swift; Tests/BgDateTests.swift",
+      "androidPort": "detekt/Konsist rule banning DateTimeFormatter.ofLocalized*, SimpleDateFormat, DateFormat.getDateInstance and Locale.getDefault() outside BgDate.kt"
+    },
+    {
+      "name": "Chart date axes label through BgDate",
+      "rule": "Every .chartXAxis on a date axis has AxisMarks with a content closure, AxisValueLabel and BgDate",
+      "mechanism": "CI Python brace-matching parser keyed on x: .value(\"Дата\"; unreadable forms fail; 0 inspected fails",
+      "iosFile": ".github/workflows/ci.yml (guards)",
+      "androidPort": "Konsist/detekt rule over the chart wrapper (one house chart composable whose axis formatter is BgDate-typed, so the rule becomes a type constraint)"
+    },
+    {
+      "name": "Commodity names go through CommodityName",
+      "rule": "A file using .commodity or .cropType (outside Agrent/API) must also name CommodityName",
+      "mechanism": "CI grep co-occurrence",
+      "iosFile": ".github/workflows/ci.yml (guards); Tests/CommodityNameTests.swift",
+      "androidPort": "Konsist: UI files referencing commodity/cropType must call CommodityName; better, make the wire type an inline value class with no toString used in UI"
+    },
+    {
+      "name": "Semantic colours come from Palette",
+      "rule": "No .secondary/.tertiary/.orange/.red/.green foregroundStyle, Color.orange or background(.red) outside Palette.swift",
+      "mechanism": "CI grep skipping comment lines",
+      "iosFile": ".github/workflows/ci.yml (guards); Tests/PaletteTokenTests.swift",
+      "androidPort": "detekt/Lint rule banning Color.Red/Color(0x...)/MaterialTheme.colorScheme direct use outside Palette.kt"
+    },
+    {
+      "name": "Vendored design tokens are unmodified",
+      "rule": "Agrent/Design/Generated/Tokens.swift equals the agri-saas output at the recorded ref",
+      "mechanism": "scripts/sync-design-tokens.sh --check recomputes sha256; Tests/VendoredTokensTests.swift with a one-byte-edit control",
+      "iosFile": "scripts/sync-design-tokens.sh; Tests/VendoredTokensTests.swift",
+      "androidPort": "The same script and JVM test over Tokens.kt; blocked on a Kotlin emitter in agri-saas scripts/generate-tokens.mjs"
+    },
+    {
+      "name": "Sheet actions can be named aloud",
+      "rule": "Each .confirmationAction/.cancellationAction has .accessibilityInputLabels",
+      "mechanism": "CI per-file count comparison; 0 slots found fails",
+      "iosFile": ".github/workflows/ci.yml (guards)",
+      "androidPort": "Konsist/Lint: every house dialog/sheet action composable requires a spoken label parameter (non-null contentDescription), enforced by the API shape"
+    },
+    {
+      "name": "Interpunct only via MetaSeparator",
+      "rule": "No Text(\"·\") outside AdaptiveRows.swift",
+      "mechanism": "CI grep; Tests/AccessibilityTests.swift checks no middle dot reaches a label",
+      "iosFile": ".github/workflows/ci.yml (guards); Tests/AccessibilityTests.swift",
+      "androidPort": "Grep/detekt ban of the literal U+00B7 outside MetaSeparator.kt and strings.xml review; a semantics test that no contentDescription contains it"
+    },
+    {
+      "name": "Farm paths come from FarmPath",
+      "rule": "No Config.tenantSlug; \"/api/t/ literals only in Agrent/API/FarmPath.swift; pinnedFarmSlug only in Config, ActiveFarm, PendingOperations, FixtureCatalogue",
+      "mechanism": "CI grep with allowlists",
+      "iosFile": ".github/workflows/ci.yml (guards)",
+      "androidPort": "Konsist: \"/api/t/\" literal only in FarmPath.kt; a sealed FarmRoute type makes other construction impossible"
+    },
+    {
+      "name": "Every unit test target runs in CI",
+      "rule": "Every bundle.unit-test(ing) target is in the Agrent scheme's test targets",
+      "mechanism": "CI Python YAML parse of project.yml; 0 found fails; both spellings matched",
+      "iosFile": ".github/workflows/ci.yml (guards); project.yml",
+      "androidPort": "A Gradle check that every module with test sources is included in the CI aggregate task (or run ./gradlew test at the root) and that the executed count per module is > 0"
+    },
+    {
+      "name": "UI test seam is DEBUG-only",
+      "rule": "Code naming UITestSeam/FixtureURLProtocol/FixtureCatalogue sits under exactly #if DEBUG; isActive is exactly the arguments.contains expression; the literal has no leading dash; Release excludes Agrent/Debug/* and Tests/Fixtures/*",
+      "mechanism": "CI Python #if-stack walker with tripwires",
+      "iosFile": ".github/workflows/ci.yml (guards); Agrent/Debug/UITestSeam.swift; project.yml",
+      "androidPort": "Structural by construction: seam classes and fixture assets only in src/debug (main cannot reference them; release cannot compile them). Konsist asserts no main-source-set reference and that the activation reads exactly one Intent extra"
+    },
+    {
+      "name": "Generated files stay out of git",
+      "rule": "Agrent.xcodeproj, Agrent/Info.plist, Agrent/Agrent.entitlements untracked",
+      "mechanism": "CI git ls-files check",
+      "iosFile": ".github/workflows/ci.yml (guards)",
+      "androidPort": "git ls-files check for local.properties, build/, .gradle/, *.jks, keystore.properties, captures/"
+    },
+    {
+      "name": "Certificate revoker self-test",
+      "rule": "The revoke helper still parses, signs and matches",
+      "mechanism": "python3 .github/scripts/revoke-run-certificate.py --self-test",
+      "iosFile": ".github/scripts/revoke-run-certificate.py",
+      "androidPort": "No per-run certificate on Android (upload key is static); drop this, keep the pattern for the Play helper"
+    },
+    {
+      "name": "Public-link distributor self-test",
+      "rule": "The distributor still finds the app, group, link and submits review against a stub",
+      "mechanism": "python3 .github/scripts/distribute-external.py --self-test",
+      "iosFile": ".github/scripts/distribute-external.py",
+      "androidPort": "play-upload.py --self-test against a stub of the Android Publisher edits API (insert, bundles.upload, tracks.update, commit)"
+    },
+    {
+      "name": "Callback URL scheme survives generation",
+      "rule": "The processed Info.plist still declares bg.agrent.app in CFBundleURLTypes",
+      "mechanism": "CI plutil -p | grep -A6 (an earlier -A3 stopped one line short)",
+      "iosFile": ".github/workflows/ci.yml (test)",
+      "androidPort": "Parse the merged manifest and assert the auth redirect intent-filter (scheme bg.agrent.android, already on the server allowlist) and App Links hosts with autoVerify"
+    },
+    {
+      "name": "Tests actually executed",
+      "rule": "A run that executed 0 tests fails",
+      "mechanism": "CI test-count step over xcodebuild output",
+      "iosFile": ".github/workflows/ci.yml (test)",
+      "androidPort": "Sum <testsuite tests=...> across build/test-results; fail on 0, and on a drop below a floor"
+    },
+    {
+      "name": "No new source warnings",
+      "rule": "0 source warnings; no deprecated APIs; nothing iOS 18-only",
+      "mechanism": "CI grep of .swift:L:C: warning: lines, ALLOWED=0; mirrored in scripts/check.sh",
+      "iosFile": ".github/workflows/ci.yml (test); scripts/check.sh",
+      "androidPort": "kotlinOptions allWarningsAsErrors=true, lint warningsAsErrors with an empty baseline, and a NewApi check against minSdk"
+    },
+    {
+      "name": "UI test seam cannot reach Release (binary)",
+      "rule": "No seam symbol, argument literal or fixture file in a Release product, proved against a Debug control that must contain all of them",
+      "mechanism": ".github/scripts/seam-scan.py (nm -a, strings -a over every Mach-O, including Agrent.debug.dylib)",
+      "iosFile": ".github/scripts/seam-scan.py; ci.yml (test); testflight.yml",
+      "androidPort": "seam-scan for APK/AAB: dexdump/apkanalyzer over all classes*.dex plus assets/ listing; debug APK must show the seam, release must not; run on CI and on the uploaded AAB"
+    },
+    {
+      "name": "Commit is on master before upload",
+      "rule": "A dispatch from a branch cannot upload",
+      "mechanism": "git merge-base --is-ancestor HEAD origin/master (#685)",
+      "iosFile": ".github/workflows/testflight.yml",
+      "androidPort": "Identical step in the Play workflow"
+    },
+    {
+      "name": "Upload credentials configured",
+      "rule": "ASC key id, issuer, P8 (contains BEGIN PRIVATE KEY) and team id present",
+      "mechanism": "testflight.yml shell check",
+      "iosFile": ".github/workflows/testflight.yml",
+      "androidPort": "Check that the service-account JSON parses with type service_account, and that keystore base64 and passwords are present"
+    },
+    {
+      "name": "SDK is one the store accepts",
+      "rule": "iOS SDK 27 or newer and not a beta",
+      "mechanism": "testflight.yml xcrun check",
+      "iosFile": ".github/workflows/testflight.yml",
+      "androidPort": "Assert targetSdk meets Play's current target-API requirement and that compileSdk is a stable platform"
+    },
+    {
+      "name": "Tag equals marketing version",
+      "rule": "A v* tag must equal v$MARKETING from project.yml",
+      "mechanism": "testflight.yml Versions step",
+      "iosFile": ".github/workflows/testflight.yml",
+      "androidPort": "A tag must equal v$versionName; versionCode strictly increasing"
+    },
+    {
+      "name": "Archive passes the upload checks",
+      "rule": "Bundle id, versions, export compliance, display name, no unresolved $(, iPad orientations, launch screen, icon, privacy manifest declares UserDefaults and FileTimestamp",
+      "mechanism": ".github/scripts/check-app-bundle.py",
+      "iosFile": ".github/scripts/check-app-bundle.py",
+      "androidPort": "aab-check.py with bundletool/aapt2: applicationId, versionCode/versionName, debuggable false, usesCleartextTraffic false, permissions allowlist, adaptive icon present, no unresolved placeholders"
+    },
+    {
+      "name": "agri-saas routes drift",
+      "rule": "No path the app builds is absent or retired on the server; the vendored inventory is current",
+      "mechanism": "Weekly scripts/refresh-agri-saas-routes.sh diff",
+      "iosFile": ".github/workflows/agri-saas-routes.yml; scripts/refresh-agri-saas-routes.sh",
+      "androidPort": "Same weekly job over the Android app-routes.txt"
+    },
+    {
+      "name": "Mirrored copy present",
+      "rule": "Every string agri-saas pins for the phone exists in the named file",
+      "mechanism": "Weekly scripts/check-mirrored-copy.sh against agri-saas tests/guards/ios-mirrored-copy.json",
+      "iosFile": ".github/workflows/agri-saas-mirrored-copy.yml; scripts/check-mirrored-copy.sh",
+      "androidPort": "Needs an Android pin file in agri-saas; same check over strings.xml"
+    },
+    {
+      "name": "AccessibilityTests",
+      "rule": "The invitation row's cross is not the sheet's close; no middle dot reaches a spoken label",
+      "mechanism": "#filePath read of Agrent/Tasks/PushInviteRow.swift plus behaviour",
+      "iosFile": "Tests/AccessibilityTests.swift",
+      "androidPort": "Compose semantics test on the invite row; MetaSeparator test"
+    },
+    {
+      "name": "AccountDeletionTests",
+      "rule": "The deletion request is sent only from the confirmation",
+      "mechanism": "#filePath read of Account/DeleteAccountView.swift and Auth/AuthClient.swift",
+      "iosFile": "Tests/AccountDeletionTests.swift",
+      "androidPort": "ViewModel test plus MockWebServer: no DELETE until confirm()"
+    },
+    {
+      "name": "AccountSuspensionTests",
+      "rule": "Only /me's refusal says whether a deletion can be cancelled; a suspension from any route opens the suspended screen",
+      "mechanism": "#filePath read of APIClient, AgrentApp, AuthClient",
+      "iosFile": "Tests/AccountSuspensionTests.swift",
+      "androidPort": "MockWebServer 403 ACCOUNT_SUSPENDED on an arbitrary route drives the session state; runtime test"
+    },
+    {
+      "name": "ActivityDiaryTests",
+      "rule": "The journal entry offers the right ДНЕВНИК document",
+      "mechanism": "#filePath read of Agrent/Journal/JournalDetailView.swift",
+      "iosFile": "Tests/ActivityDiaryTests.swift",
+      "androidPort": "Compose/Robolectric test on JournalDetail"
+    },
+    {
+      "name": "AdminPricesTests",
+      "rule": "The day sends commodity and value only; each field names the server's unit; no cross-currency comparison",
+      "mechanism": "#filePath read of Agrent/Admin/AdminPricesStore.swift plus fixture decode",
+      "iosFile": "Tests/AdminPricesTests.swift",
+      "androidPort": "MockWebServer request-body assertion"
+    },
+    {
+      "name": "AppRouterTests",
+      "rule": "Every surface root is a RoutedStack; routes become screens in one place; nothing pushes a view onto a routed stack; every sheet the menu opens is closable by the router; opening route pushed once",
+      "mechanism": "#filePath reads of AgrentApp, AdminView, CalculatorView, DashboardView and Design files",
+      "iosFile": "Tests/AppRouterTests.swift",
+      "androidPort": "Navigation-Compose type-safe routes in one NavHost; Konsist bans navController.navigate outside the router; router unit tests"
+    },
+    {
+      "name": "AppThemeTests",
+      "rule": "Theme raw values pinned; the root applies the theme and Админ offers it; section titles are gold",
+      "mechanism": "#filePath reads of AdminView, AgrentApp, CalculatorView, FormChrome",
+      "iosFile": "Tests/AppThemeTests.swift",
+      "androidPort": "DataStore key/values pinned; Compose test that the theme reaches MaterialTheme"
+    },
+    {
+      "name": "AssistantMemoryTests",
+      "rule": "Profile offers the memory page behind the assistant flag; not-found is Bulgarian",
+      "mechanism": "#filePath read of Agrent/Account/ProfileView.swift",
+      "iosFile": "Tests/AssistantMemoryTests.swift",
+      "androidPort": "Compose test with flag on/off"
+    },
+    {
+      "name": "AssistantTests",
+      "rule": "A link is followed through the router; the stream outwaits the server's heartbeat",
+      "mechanism": "#filePath reads of APIClient and AssistantSheet",
+      "iosFile": "Tests/AssistantTests.swift",
+      "androidPort": "OkHttp readTimeout > heartbeat asserted on the built client; SSE MockWebServer test"
+    },
+    {
+      "name": "BottomTabsTests",
+      "rule": "The save writes the merged order; a save with nothing changed writes nothing",
+      "mechanism": "#filePath reads of Agrent/Tabs/BottomTabsStore.swift and TabCustomiserView.swift",
+      "iosFile": "Tests/BottomTabsTests.swift",
+      "androidPort": "MockWebServer: PUT /api/account/bottom-tabs body and absence"
+    },
+    {
+      "name": "BulgarianLetterformTests",
+      "rule": "The root typesets in Bulgarian and runs before layout priming",
+      "mechanism": "#filePath read of Agrent/AgrentApp.swift",
+      "iosFile": "Tests/BulgarianLetterformTests.swift",
+      "androidPort": "Compose LocaleList(bg) on text styles (Cyrillic glyph variants via fontFeatureSettings/locale); Robolectric test that the root sets it"
+    },
+    {
+      "name": "CacheFirstTests",
+      "rule": "Screens holding an answer show it first; a failure does not overwrite shown content; only a refusal discards the cache",
+      "mechanism": "#filePath reads of Core/CachedResource, OperationReferenceStore, LocationsStore",
+      "iosFile": "Tests/CacheFirstTests.swift",
+      "androidPort": "Repository tests with a fake cache and MockWebServer failures"
+    },
+    {
+      "name": "ChannelMediaTests",
+      "rule": "A media post carries the composed message's key; recordings carry no location",
+      "mechanism": "#filePath reads of ChannelThreadView and ChannelsAPI",
+      "iosFile": "Tests/ChannelMediaTests.swift",
+      "androidPort": "MockWebServer multipart assertion; MediaRecorder config test"
+    },
+    {
+      "name": "ChannelPagingTests",
+      "rule": "The views use the paging helpers",
+      "mechanism": "#filePath reads of ChannelThreadView and ChannelsView",
+      "iosFile": "Tests/ChannelPagingTests.swift",
+      "androidPort": "Konsist: channel screens consume the pager; pager unit tests"
+    },
+    {
+      "name": "ChartScrubRatchetTests",
+      "rule": "Per file, Chart count equals .chartScrub( count; exempt list only shrinks; UIKit long-press required; SwiftUI LongPressGesture/DragGesture banned on charts",
+      "mechanism": "#filePath scan of every chart file with positive control",
+      "iosFile": "Tests/ChartScrubRatchetTests.swift",
+      "androidPort": "Konsist: every chart composable is wrapped in the house ChartScrub modifier; shrink-only exemption list"
+    },
+    {
+      "name": "ChatKitBoundaryTests",
+      "rule": "ChatKit names nothing of the exchange",
+      "mechanism": "#filePath scan of the ChatKit directory",
+      "iosFile": "Tests/ChatKitBoundaryTests.swift",
+      "androidPort": "Gradle module boundary (:chatkit does not depend on :exchange), so the compiler enforces it"
+    },
+    {
+      "name": "ClientHeaderTests",
+      "rule": "Every URLRequest the app builds is stamped by ClientHeader.stamp within 3 lines; header grammar; exactly 2 headers; contract version pinned at 3",
+      "mechanism": "#filePath scanner over URLRequest( constructors read whole (a five-line constructor was once missed), >= 6 sites expected, mutation cases",
+      "iosFile": "Tests/ClientHeaderTests.swift",
+      "androidPort": "One OkHttp interceptor installed on the only OkHttpClient; MockWebServer asserts both headers on every recorded request; Konsist bans new OkHttpClient() outside the factory"
+    },
+    {
+      "name": "CostIdempotencyTests",
+      "rule": "The view mints the Idempotency-Key it was given and holds the nonce, not one per attempt",
+      "mechanism": "#filePath read of Agrent/Calculator/NewCostView.swift (no URLProtocol seam)",
+      "iosFile": "Tests/CostIdempotencyTests.swift",
+      "androidPort": "MockWebServer: two attempts carry the same Idempotency-Key"
+    },
+    {
+      "name": "CostSaveOutcomeTests",
+      "rule": "Both saves use one outcome rule; a cost is always in euro",
+      "mechanism": "#filePath read of NewCostView.swift",
+      "iosFile": "Tests/CostSaveOutcomeTests.swift",
+      "androidPort": "Shared SaveOutcome function unit-tested; Konsist that both call it"
+    },
+    {
+      "name": "CurrentUserRefreshTests",
+      "rule": "/me is fetched only inside CurrentUser.swift; load and refresh share one in-flight slot; foreground handler refreshes",
+      "mechanism": "#filePath reads of CurrentUser, APIClient, AgrentApp, OfflinePrefetch, fixture files",
+      "iosFile": "Tests/CurrentUserRefreshTests.swift",
+      "androidPort": "Konsist: /me path only in CurrentUserRepository; coroutine test for single-flight; ProcessLifecycleOwner test"
+    },
+    {
+      "name": "DecodeToSpecTests",
+      "rule": "Model strictness matches the generated spec",
+      "mechanism": "#filePath read of fixtures and spec snapshot",
+      "iosFile": "Tests/DecodeToSpecTests.swift",
+      "androidPort": "JVM spec-driven test (see testCategories)"
+    },
+    {
+      "name": "DocumentsTests",
+      "rule": "Leftover previews are removed at launch",
+      "mechanism": "#filePath read of Agrent/AgrentApp.swift",
+      "iosFile": "Tests/DocumentsTests.swift",
+      "androidPort": "Application.onCreate cleanup of cacheDir previews; Robolectric test"
+    },
+    {
+      "name": "EmptyGroupTaskTests",
+      "rule": "No read hangs on a task group that can be empty",
+      "mechanism": "#filePath scan for withTaskGroup patterns",
+      "iosFile": "Tests/EmptyGroupTaskTests.swift",
+      "androidPort": "Coroutine test: awaitAll on an empty list returns; Konsist ban on custom join patterns"
+    },
+    {
+      "name": "ExchangeMapTests",
+      "rule": "An unknown oblast code falls back to the wire name; every offer under the map links to its detail",
+      "mechanism": "#filePath reads of ExchangeMapView, ExchangeView, AppRoute",
+      "iosFile": "Tests/ExchangeMapTests.swift",
+      "androidPort": "Unit + Compose test"
+    },
+    {
+      "name": "ExchangeMessagingScreenTests",
+      "rule": "Messaging is never cached; body rendered verbatim; composer named as the message's send; store sends with its kept key; closing a conversation is not leaving a sheet",
+      "mechanism": "#filePath reads of ChatKit and Exchange files; also UIHostingController layout",
+      "iosFile": "Tests/ExchangeMessagingScreenTests.swift",
+      "androidPort": "MockWebServer for the cache and key; Compose tests for the rest"
+    },
+    {
+      "name": "ExchangeMessagingTests",
+      "rule": "The send passes its idempotency key explicitly; the badge counts threads with hasUnread",
+      "mechanism": "#filePath read of Agrent/API/ExchangeAPI.swift",
+      "iosFile": "Tests/ExchangeMessagingTests.swift",
+      "androidPort": "MockWebServer header assertion"
+    },
+    {
+      "name": "ExchangePagingTests",
+      "rule": "The store uses both the shown list and the cursor",
+      "mechanism": "#filePath read of ExchangeStores.swift",
+      "iosFile": "Tests/ExchangePagingTests.swift",
+      "androidPort": "ViewModel test"
+    },
+    {
+      "name": "FarmBrandTests",
+      "rule": "Consent button waits for the switch; the editor is behind the flag",
+      "mechanism": "#filePath reads of AdminView and PublishConsentSheet",
+      "iosFile": "Tests/FarmBrandTests.swift",
+      "androidPort": "Compose test with flag states"
+    },
+    {
+      "name": "FarmDirectoryTests",
+      "rule": "The farm search is behind the flag",
+      "mechanism": "#filePath read of ExchangeView.swift",
+      "iosFile": "Tests/FarmDirectoryTests.swift",
+      "androidPort": "Compose test"
+    },
+    {
+      "name": "FarmProfileTests",
+      "rule": "Holding fields decode per agri-saas#1141",
+      "mechanism": "#filePath fixture read",
+      "iosFile": "Tests/FarmProfileTests.swift",
+      "androidPort": "Decode test"
+    },
+    {
+      "name": "FarmRecordTests",
+      "rule": "Only the latest PDF is kept and the sheet removes it; the document session waits for the server to build it",
+      "mechanism": "#filePath reads of APIClient and Dashboard/MzhDocuments.swift",
+      "iosFile": "Tests/FarmRecordTests.swift",
+      "androidPort": "OkHttp per-call timeout asserted; FileProvider cleanup test"
+    },
+    {
+      "name": "FarmRiskTests",
+      "rule": "The insurance message is capped at the server's limit",
+      "mechanism": "#filePath reads of FarmRiskStore, FarmRiskView, InsuranceRequestForm",
+      "iosFile": "Tests/FarmRiskTests.swift",
+      "androidPort": "Unit test on the form's max length constant vs spec"
+    },
+    {
+      "name": "FarmWizardTests",
+      "rule": "Creating a farm expires the token that predates it",
+      "mechanism": "#filePath reads of APIClient and FarmsAPI",
+      "iosFile": "Tests/FarmWizardTests.swift",
+      "androidPort": "Repository test: after create, refresh is forced before the next tenant call"
+    },
+    {
+      "name": "FeatureFlagsTests",
+      "rule": "Diagnostics page shows nothing personal; only a fresh /me is adopted",
+      "mechanism": "#filePath reads of CurrentUser, DiagnosticsView, FeatureFlags",
+      "iosFile": "Tests/FeatureFlagsTests.swift",
+      "androidPort": "Unit tests; Compose test of diagnostics content"
+    },
+    {
+      "name": "FieldOperationLinesTests",
+      "rule": "Labels are the web's; the mark sends the version as a bare If-Match and no idempotency key",
+      "mechanism": "#filePath reads of APIClient, FieldOperationAPI, OutboxStore (no URLProtocol seam)",
+      "iosFile": "Tests/FieldOperationLinesTests.swift",
+      "androidPort": "MockWebServer: If-Match present and unquoted, no Idempotency-Key"
+    },
+    {
+      "name": "FloatingBackTests",
+      "rule": "Every pushed screen has the lower-left arrow; only it hides the system back; every sheet closes from lower left; it rises only over the map",
+      "mechanism": "#filePath reads of FloatingBack.swift and Tabs/RoutedStack.swift",
+      "iosFile": "Tests/FloatingBackTests.swift",
+      "androidPort": "Android has a system back gesture; decide parity (open question). Konsist: every routed screen uses the house scaffold"
+    },
+    {
+      "name": "FormSurfaceTests",
+      "rule": "Every Form is a PageForm; every List is on the page background",
+      "mechanism": "#filePath scan of every view file",
+      "iosFile": "Tests/FormSurfaceTests.swift",
+      "androidPort": "Konsist: screens use PageScaffold; ban raw Scaffold/LazyColumn backgrounds outside it"
+    },
+    {
+      "name": "HapticSiteTests",
+      "rule": "Haptics only from the vocabulary; modifier on exactly the listed screens; outcomes recorded only in these actions; no poll/refresh/drain records an outcome",
+      "mechanism": "#filePath scan with an extractor positive control",
+      "iosFile": "Tests/HapticSiteTests.swift",
+      "androidPort": "Konsist: performHapticFeedback/HapticFeedback only via Haptics.kt; listed call sites"
+    },
+    {
+      "name": "HistoryEntryFlowTests",
+      "rule": "History opens the journal's own flow on the parcel; every step has a way back",
+      "mechanism": "#filePath reads of JournalListView and Treatment flow files",
+      "iosFile": "Tests/HistoryEntryFlowTests.swift",
+      "androidPort": "Navigation test"
+    },
+    {
+      "name": "JournalFilterTests",
+      "rule": "The store caches only the unfiltered page and drops stale answers",
+      "mechanism": "#filePath read of JournalStore.swift (no URLProtocol seam)",
+      "iosFile": "Tests/JournalFilterTests.swift",
+      "androidPort": "Repository test with MockWebServer and fake ResponseCache"
+    },
+    {
+      "name": "ListChromeTests",
+      "rule": "House section titles and headings; every TextField has a styled prompt; LabeledContent only in FormChrome; every Picker names its style; no system search field; no picker pushes a system page; date pickers tinted",
+      "mechanism": "#filePath scan over named view files",
+      "iosFile": "Tests/ListChromeTests.swift",
+      "androidPort": "Konsist/detekt bans on raw OutlinedTextField/SearchBar/DatePickerDialog outside house wrappers"
+    },
+    {
+      "name": "ListingRowTests",
+      "rule": "My listing is one stop spoken from the values; no view prints the wire region name",
+      "mechanism": "#filePath scan",
+      "iosFile": "Tests/ListingRowTests.swift",
+      "androidPort": "Compose semantics test; Konsist ban on regionName in UI"
+    },
+    {
+      "name": "MechanisatorHomeTests",
+      "rule": "The root picks the operator screen for a MECHANISATOR",
+      "mechanism": "#filePath read of AgrentApp.swift",
+      "iosFile": "Tests/MechanisatorHomeTests.swift",
+      "androidPort": "Root composable test with role fixture (AGRENT_UITEST_OPERATOR analogue)"
+    },
+    {
+      "name": "MenuSheetCloseTests",
+      "rule": "Every surface the app menu presents has a way out; the way out is drawn only for the menu",
+      "mechanism": "#filePath reads of AgrentApp, AppMenu, FloatingBack and the surfaces",
+      "iosFile": "Tests/MenuSheetCloseTests.swift",
+      "androidPort": "Navigation test over every menu destination"
+    },
+    {
+      "name": "MessagingLayoutTests",
+      "rule": "Selected chip fully in view; notices scroll with the conversation; conversation scrolls to its end",
+      "mechanism": "#filePath reads plus UIHostingController layout",
+      "iosFile": "Tests/MessagingLayoutTests.swift",
+      "androidPort": "Compose LazyRow/LazyColumn state tests"
+    },
+    {
+      "name": "NachaloBlocksTests",
+      "rule": "A farm without grain is told it is not included; the news strip is wired to Reduce Motion and VoiceOver",
+      "mechanism": "#filePath reads of DashboardStore, DashboardView, NewsStrip",
+      "iosFile": "Tests/NachaloBlocksTests.swift",
+      "androidPort": "Robolectric: ANIMATOR_DURATION_SCALE=0 and TalkBack-enabled states stop the strip"
+    },
+    {
+      "name": "NativeSignInTests",
+      "rule": "The exchange sends the kept raw nonce; the terms gate from any route opens the terms screen",
+      "mechanism": "#filePath reads of APIClient and AuthClient",
+      "iosFile": "Tests/NativeSignInTests.swift",
+      "androidPort": "Credential Manager / Custom Tabs PKCE tests with MockWebServer"
+    },
+    {
+      "name": "NetworkTimeoutTests",
+      "rule": "No-signal decided in seconds; no call site uses the shared session; the source is actually read",
+      "mechanism": "#filePath read of APIClient.swift with control",
+      "iosFile": "Tests/NetworkTimeoutTests.swift",
+      "androidPort": "Assert connect/read timeouts on the single OkHttpClient; Konsist ban on other clients"
+    },
+    {
+      "name": "NoURLCacheTests",
+      "rule": "Nothing lands in URLSession's disk cache; no session or tile loader bypasses NoURLCache",
+      "mechanism": "Runtime config checks plus #filePath doors scan with allowlist and positive control",
+      "iosFile": "Tests/NoURLCacheTests.swift",
+      "androidPort": "OkHttpClient.cache == null asserted; Konsist bans Cache( and Coil/map-tile disk caches except the allowlisted ResponseCache"
+    },
+    {
+      "name": "NotificationsTests",
+      "rule": "The unread count reaches the menu and the bar",
+      "mechanism": "#filePath reads of AgrentApp and AppMenu",
+      "iosFile": "Tests/NotificationsTests.swift",
+      "androidPort": "Compose test"
+    },
+    {
+      "name": "OfflinePrefetchTests",
+      "rule": "The catalogue is prefetched on launch and on foreground",
+      "mechanism": "#filePath reads of AgrentApp and OfflinePrefetch",
+      "iosFile": "Tests/OfflinePrefetchTests.swift",
+      "androidPort": "ProcessLifecycleOwner test; WorkManager not needed"
+    },
+    {
+      "name": "OutboxTests",
+      "rule": "Only field operations can be queued; a concurrent flush is deferred not dropped; queue drains when the pause reopens",
+      "mechanism": "#filePath reads of TreatmentAPI, OutboxBanner, OutboxStore plus extensive behaviour",
+      "iosFile": "Tests/OutboxTests.swift",
+      "androidPort": "Outbox repository tests (Room or files) with coroutine test; sealed OutboxEntry type makes 'only field ops' a type rule"
+    },
+    {
+      "name": "OverheadSheetTests",
+      "rule": "Overheads saved as one sheet; no currency conversion left in the app",
+      "mechanism": "#filePath read of NewCostView.swift",
+      "iosFile": "Tests/OverheadSheetTests.swift",
+      "androidPort": "Konsist ban on conversion constants; repository test"
+    },
+    {
+      "name": "ParcelCommentsTests",
+      "rule": "A note is posted once to the parcel's path",
+      "mechanism": "#filePath read of NewParcelNoteSheet.swift",
+      "iosFile": "Tests/ParcelCommentsTests.swift",
+      "androidPort": "MockWebServer request count"
+    },
+    {
+      "name": "ParcelHistoryTests",
+      "rule": "The forms post to the parcel's routes",
+      "mechanism": "#filePath reads of NewCropSeasonSheet and NewWeedObservationSheet",
+      "iosFile": "Tests/ParcelHistoryTests.swift",
+      "androidPort": "MockWebServer path assertion"
+    },
+    {
+      "name": "ParcelTasksTests",
+      "rule": "Both task lists share the delete",
+      "mechanism": "#filePath reads of ParcelTasksView and TasksListView",
+      "iosFile": "Tests/ParcelTasksTests.swift",
+      "androidPort": "Shared use case; Konsist"
+    },
+    {
+      "name": "PrivacyManifestTests",
+      "rule": "Every kind of data that leaves the phone is declared with a reason present in code; device location never leaves the phone",
+      "mechanism": "#filePath reads of PrivacyInfo.xcprivacy and the files that send data",
+      "iosFile": "Tests/PrivacyManifestTests.swift",
+      "androidPort": "A data-safety.yml checked against permissions and network call sites; Konsist that location never reaches a request body"
+    },
+    {
+      "name": "PrivateConversationsTests",
+      "rule": "The fixture holds two people on one listing; the screen has its own state",
+      "mechanism": "#filePath read of ConversationView.swift",
+      "iosFile": "Tests/PrivateConversationsTests.swift",
+      "androidPort": "Fixture + ViewModel test"
+    },
+    {
+      "name": "ProfileTests",
+      "rule": "Profile reachable from Админ in every state; only the confirmation signs out; the profile page asks for nothing tenant-scoped",
+      "mechanism": "#filePath reads of ProfileView, SignOutConfirmation, AdminView, AuthClient, FarmGate, AppMenu",
+      "iosFile": "Tests/ProfileTests.swift",
+      "androidPort": "MockWebServer: no /api/t/ request from Profile; Compose tests"
+    },
+    {
+      "name": "PromotionsTests",
+      "rule": "The request body is the contract; only the server's own picture is fetched",
+      "mechanism": "#filePath read of PromotionsAPI.swift",
+      "iosFile": "Tests/PromotionsTests.swift",
+      "androidPort": "MockWebServer body and image host assertions"
+    },
+    {
+      "name": "PublicFarmTests",
+      "rule": "Only a farm link of ours opens the native screen, including a claimed farm",
+      "mechanism": "#filePath read of AgrentApp.swift",
+      "iosFile": "Tests/PublicFarmTests.swift",
+      "androidPort": "App Links intent-filter + deep-link parser unit test"
+    },
+    {
+      "name": "PublishAsFarmTests",
+      "rule": "Both ends are behind the flag; create sends publishAsFarm only when on",
+      "mechanism": "#filePath reads of ListingDetailView and NewListingView",
+      "iosFile": "Tests/PublishAsFarmTests.swift",
+      "androidPort": "MockWebServer body test"
+    },
+    {
+      "name": "PushRegistrationTests",
+      "rule": "The local session end sends the farewell; registered with every farm once; nothing from a simulator",
+      "mechanism": "#filePath read of AuthClient.swift",
+      "iosFile": "Tests/PushRegistrationTests.swift",
+      "androidPort": "FCM token registration per farm via MockWebServer; skip on emulator decision"
+    },
+    {
+      "name": "ResponseCacheTests",
+      "rule": "The cache revalidates with its ETag; bounded; keyed by user and farm; tags carry no name in the clear",
+      "mechanism": "#filePath reads of APIClient and CachedResource (no URLProtocol seam)",
+      "iosFile": "Tests/ResponseCacheTests.swift",
+      "androidPort": "MockWebServer If-None-Match/304 runtime test"
+    },
+    {
+      "name": "RetryAfterTests",
+      "rule": "The log summary carries the wait",
+      "mechanism": "#filePath read of APIClient.swift",
+      "iosFile": "Tests/RetryAfterTests.swift",
+      "androidPort": "Logger test"
+    },
+    {
+      "name": "RouteContractTests",
+      "rule": "Every built path is served; every path literal is covered; every builder is enumerated; the scanner reads what it claims",
+      "mechanism": "#filePath scan of all API files plus Tests/Contract",
+      "iosFile": "Tests/RouteContractTests.swift",
+      "androidPort": "JVM route-contract test (see testCategories)"
+    },
+    {
+      "name": "ScrollChromeTests",
+      "rule": "The corner buttons and screens are wired to scroll chrome",
+      "mechanism": "#filePath reads of AssistantLauncher, FloatingBack, RoutedStack; XCTSkipIf when assistive tech runs",
+      "iosFile": "Tests/ScrollChromeTests.swift",
+      "androidPort": "Compose nestedScroll test"
+    },
+    {
+      "name": "SessionRefusedTests",
+      "rule": "The refused branch posts after its own clear; only a session in the app ends",
+      "mechanism": "#filePath reads of APIClient and AuthClient",
+      "iosFile": "Tests/SessionRefusedTests.swift",
+      "androidPort": "Authenticator test with MockWebServer 401 on refresh"
+    },
+    {
+      "name": "SignOutHygieneTests",
+      "rule": "Sign-out is local-first and the revoke is a seam; every static shared singleton is in SessionReset.resetUserState() or in notReset with a reason",
+      "mechanism": "#filePath singleton scan with mutation proof; real singletons with seams for the Keychain, cache directory and outbox",
+      "iosFile": "Tests/SignOutHygieneTests.swift",
+      "androidPort": "Hilt @Singleton classes must implement ResetOnSignOut or be listed with a reason (Konsist); runtime A/B account test"
+    },
+    {
+      "name": "SoftHyphensTests",
+      "rule": "The wizard speaks the plain words",
+      "mechanism": "#filePath read of FarmWizardView.swift",
+      "iosFile": "Tests/SoftHyphensTests.swift",
+      "androidPort": "Hyphenation via Hyphens.Auto or U+00AD with semantics text stripped; Compose test"
+    },
+    {
+      "name": "SpatialImportDestinationTests",
+      "rule": "Import offered to writers never a mechanisator; both ways in behind one rule; Карта re-reads blocks as the window closes",
+      "mechanism": "#filePath reads of LocationsView, ParcelMapView, SpatialImportView, TasksListView",
+      "iosFile": "Tests/SpatialImportDestinationTests.swift",
+      "androidPort": "Permission helper unit test; Konsist both entry points call it"
+    },
+    {
+      "name": "TaskParcelMapTests",
+      "rule": "The undrawable-parcel note is shown",
+      "mechanism": "#filePath read",
+      "iosFile": "Tests/TaskParcelMapTests.swift",
+      "androidPort": "Compose test"
+    },
+    {
+      "name": "UsageEventsTests",
+      "rule": "A sign-out leaves nothing queued",
+      "mechanism": "#filePath read of Auth/SessionReset.swift",
+      "iosFile": "Tests/UsageEventsTests.swift",
+      "androidPort": "Covered by the SessionReset registry"
+    },
+    {
+      "name": "VendoredTokensTests",
+      "rule": "Tokens.swift equals its recorded hash",
+      "mechanism": "#filePath read plus one-byte control",
+      "iosFile": "Tests/VendoredTokensTests.swift",
+      "androidPort": "Same over Tokens.kt"
+    },
+    {
+      "name": "WeatherTests",
+      "rule": "Temperature chart leads the sheet's charts; Начало shows the curve; nothing under the curve opens a page",
+      "mechanism": "#filePath reads of DashboardGlance, DashboardView, TemperatureChart, WeatherAttribution, WeatherSheet",
+      "iosFile": "Tests/WeatherTests.swift",
+      "androidPort": "Compose tests"
+    }
+  ],
+  "fixturesAndSeam": "iOS fixture seam. The seam is three DEBUG-only files under Agrent/Debug/ (796 lines): UITestSeam.swift, FixtureURLProtocol.swift and FixtureCatalogue.swift. It activates only when the process arguments contain AGRENT_UITEST_FIXTURES. The argument has no leading dash so it cannot become a UserDefaults key, and isActive must be exactly ProcessInfo.processInfo.arguments.contains(launchArgument). FixtureURLProtocol goes at the front of the session's protocolClasses and canInit returns UITestSeam.isActive. It answers GET from bundled files with cacheStoragePolicy .notAllowed. Every non-GET gets 501 {\"error\":{\"code\":\"WRITE_REFUSED\",...}}, the server's own envelope. An uncatalogued route gets 501 NO_FIXTURE; a catalogued file missing from the bundle gets 500 FIXTURE_MISSING. FixtureCatalogue is a pure path-to-file table built from the app's own path builders, plus byPathAndQuery for query-sensitive routes (units rate, trends prices, news, exchange Pleven). It uses synthetic ids: loc_synthetic_1, thr_synthetic_1, tsk_fixture_fieldop, tsk_fixture_2, dmc_synthetic_1, ast_fixture_tractor, par_holes, par_simple, par_nogeom. Sibling arguments: AGRENT_UITEST_OFFLINE (everything except /me and the farm list fails as notConnectedToInternet), AGRENT_UITEST_OPERATOR (the person is a MECHANISATOR), AGRENT_UITEST_ASSISTANT (the one answered POST, a canned SSE stream from assistant-stream-answer.txt) and AGRENT_UITEST_LINK_ON_RETURN=. Stub tokens expire at distantFuture so refresh is never entered. Tests/Fixtures holds 97 files: 95 JSON plus assistant-stream-answer.txt and voice-tone.m4a. They are copied into the APP bundle as a resources build phase (README.md excluded). Everything is synthetic because the repo is public: coordinates around 42.5N 25.1E, cadastral 00000.1.1, EUR since 2026-11-06, bounds longitude-first, geometry nested four deep. SYNTH-1 is one polygon with five rings; SYNTH-3 has null geometry. Exchange threads include a tombstone, three speakers, an unknown role, a null sellerDisplayName, and closed and blocked threads. calculator-sample.json was generated through the real server mapper. Fixtures are loaded three ways: Bundle(for: Self.self) in unit tests (43 files), #filePath, and Bundle.main by the debug app. Release keeps all of this out twice, with #if DEBUG and project.yml Release EXCLUDED_SOURCE_FILE_NAMES for Agrent/Debug/* and Tests/Fixtures/*. A guard proves the source shape and seam-scan.py proves the binary against a Debug control. A11yShots copies the seam constants because a UI test bundle cannot link the app; it pins «Начало» blocks through the argument domain and asserts the seam is active.\n\nAndroid port. Put FixtureInterceptor (an OkHttp application interceptor, first in the chain), FixtureCatalogue and UiTestSeam in app/src/debug/kotlin, and the fixture files in app/src/debug/assets/fixtures. Release then cannot compile or package them, the build enforces the exclusion iOS needs two mechanisms for, and the APK seam scan still proves it with a debug control. Activate from an Intent extra or instrumentation argument named AGRENT_UITEST_FIXTURES (ignored in release because the code does not exist). Mirror the refusal codes and envelope exactly (501 WRITE_REFUSED / NO_FIXTURE, 500 FIXTURE_MISSING) so Bulgarian error mapping is exercised. Share the fixture bytes with iOS rather than re-recording: vendor them from agrent-ios at a recorded SHA with a sync script and --check, as is done for tokens, so both clients decode identical synthetic data. Port the iOS offline, operator, assistant and link-on-return variants. Robolectric/Roborazzi tests can use the debug seam directly; unlike XCUITest they can depend on app code, so constants are not duplicated. Keep the 'outward-facing writes ship unfired' rule: the interceptor refuses non-GET, and no CI, screenshot or Play pre-launch path may reach a real write.",
+  "releasePipeline": "iOS today (testflight.yml plus docs/testflight.md and docs/app-store/). Every push to master that touches Agrent/** or project.yml uploads, as the owner decided on 2026-11-20 («always upload to test flight after a pr»). It can also be dispatched by hand, and a v* tag builds a release. Uploads are serialised in concurrency group testflight with no cancellation and use the protected 'testflight' environment, which can carry required reviewers. Steps:\n(1) Refuse a commit not on master.\n(2) Require ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8 (App Store Connect API key with Admin access) and the APPLE_TEAM_ID variable.\n(3) Require a released, non-beta iOS 27+ SDK.\n(4) MARKETING comes from project.yml. BUILD = GITHUB_RUN_NUMBER.GITHUB_RUN_ATTEMPT, displayed in-app as «0.1.0 (5.1)» (AppVersionTests). A tag must equal v$MARKETING.\n(5) Build a Debug simulator control.\n(6) Archive with cloud-managed signing (-allowProvisioningUpdates with the API key), injecting AGRENT_SENTRY_DSN only here (empty in project.yml).\n(7) Validate the archive with check-app-bundle.py, including that PrivacyInfo.xcprivacy declares UserDefaults and FileTimestamp, and with seam-scan.py against the Debug control.\n(8) Export (method app-store-connect, destination upload, uploadSymbols, manageAppVersionAndBuildNumber=false) and upload.\n(9) Upload dSYMs to Sentry with @sentry/cli 3.8.2 (non-blocking).\n(10) Always revoke the development certificate cloud signing minted for this run; certificate exhaustion was #407.\n(11) Distribute to the public external group «Публичен линк» through Beta App Review, with What to Test from the head commit message (trailers stripped).\n(12) Delete the key and keep logs only, never the archive.\nStore metadata lives in docs/app-store/listing-bg.md and listing-en.md. review-notes.md says sign-in is Apple, Google or Microsoft only with a demo Google account to provide, location rounded to about 5 km, account deletion with a 30-day grace period, no payments, an AI assistant, and third-party data. Export compliance is ITSAppUsesNonExemptEncryption=false, and App Privacy must match the privacy manifest.\n\nGoogle Play equivalent:\n(a) One-time owner setup. Play Console developer account (organisation account with D-U-N-S, or personal; new personal accounts must run a closed test with at least 12 testers for 14 days before production). App created with the final applicationId, which is permanent. Play App Signing enrolled, with an upload key generated and stored only as a GitHub secret (base64 keystore plus passwords). A Google Cloud service account granted release permissions in Play Console, stored as PLAY_SERVICE_ACCOUNT_JSON in a protected 'play' environment. Data safety form matching the iOS App Privacy answers. Content rating questionnaire. Target audience. App access instructions with a demo account (the Play analogue of review-notes.md). Store listing in bg and en from the same listing files.\n(b) Workflow play-internal.yml with the same triggers (push to master touching app/** or the build files, dispatch, v* tags), concurrency without cancellation, the on-master check, and a credentials check.\n(c) Versions: versionName from one source (a gradle.properties MARKETING value, ideally kept equal to the iOS marketing version) and versionCode = GITHUB_RUN_NUMBER*100 + GITHUB_RUN_ATTEMPT, an integer, monotonic and within Play's limit. The in-app «Версия» renders «versionName (run.attempt)» to match iOS.\n(d) ./gradlew bundleRelease with R8, signed by the upload key. SENTRY_DSN injected through a Gradle property only here.\n(e) aab-check.py (applicationId, versionCode, not debuggable, no cleartext, permissions allowlist, icons) and the seam scan against a debug APK control.\n(f) Upload the AAB plus mapping.txt to the INTERNAL testing track through the Android Publisher API edits flow (edits.insert, edits.bundles.upload, edits.deobfuscationfiles.upload, edits.tracks.update, edits.commit). Use a SHA-pinned action or a self-tested Python helper. Release notes (bg) come from the head commit.\n(g) Upload the ProGuard mapping to Sentry with the Sentry Gradle plugin or sentry-cli (non-blocking).\n(h) Optionally promote to the open testing track, which is the public opt-in link and the analogue of «Публичен линк». Its review is like Beta App Review, so it should be a dispatch or an automatic follow-on, depending on the owner's answer.\n(i) Delete the keystore and JSON. Keep logs only.\nThere is no per-run certificate to revoke, because the upload key is static. The open risks are leaking or losing the upload key (Play App Signing allows an upload-key reset) and Play's pre-launch report robot crawling an uploaded build, which must be prevented from making real writes.",
+  "testFilesByArea": [
+    {
+      "area": "api-core",
+      "files": [
+        "Tests/ClientHeaderTests.swift",
+        "Tests/NoURLCacheTests.swift",
+        "Tests/PathEncodingTests.swift",
+        "Tests/RouteContractTests.swift",
+        "Tests/DecodeToSpecTests.swift",
+        "Tests/DecoderToleranceTests.swift",
+        "Tests/ServerErrorTests.swift",
+        "Tests/RetryAfterTests.swift",
+        "Tests/RateLimitTests.swift",
+        "Tests/IdempotentRetryTests.swift",
+        "Tests/NetworkTimeoutTests.swift",
+        "Tests/RefreshReplayTests.swift",
+        "Tests/SessionRefusedTests.swift",
+        "Tests/ResponseCacheTests.swift",
+        "Tests/CacheFirstTests.swift",
+        "Tests/PagedResponseTests.swift",
+        "Tests/WireDecimalTests.swift",
+        "Tests/InstantParsingTests.swift",
+        "Tests/ConflictCodeTests.swift",
+        "Tests/EmptyGroupTaskTests.swift",
+        "Tests/CurrentUserRefreshTests.swift",
+        "Tests/FeatureFlagsTests.swift",
+        "Tests/LiveUpdatesTests.swift",
+        "Tests/OfflinePrefetchTests.swift",
+        "Tests/WriteTests.swift",
+        "Tests/Contract/agri-saas-routes.txt",
+        "Tests/Contract/app-routes.txt"
+      ]
+    },
+    {
+      "area": "identity-admin",
+      "files": [
+        "Tests/APNsEnvironmentTests.swift",
+        "Tests/AccessKeyTests.swift",
+        "Tests/AccountCardTests.swift",
+        "Tests/AccountDeletionTests.swift",
+        "Tests/AccountPictureTests.swift",
+        "Tests/AccountSuspensionTests.swift",
+        "Tests/ActiveFarmTests.swift",
+        "Tests/AdminPricesTests.swift",
+        "Tests/AdminPromotionsTests.swift",
+        "Tests/AppleSecondFactorTests.swift",
+        "Tests/AppVersionTests.swift",
+        "Tests/AssignableUsersTests.swift",
+        "Tests/AuthMessageTests.swift",
+        "Tests/CalendarOverridesTests.swift",
+        "Tests/DocumentsTests.swift",
+        "Tests/EikStatusTests.swift",
+        "Tests/FarmProfileEditTests.swift",
+        "Tests/FarmProfileLockTests.swift",
+        "Tests/FarmProfileTests.swift",
+        "Tests/FarmSecondFactorTests.swift",
+        "Tests/FarmWizardDraftTests.swift",
+        "Tests/FarmWizardTests.swift",
+        "Tests/NativeSignInTests.swift",
+        "Tests/NotificationsTests.swift",
+        "Tests/PendingInviteTests.swift",
+        "Tests/ProfileTests.swift",
+        "Tests/PushLinkTests.swift",
+        "Tests/PushPermissionTests.swift",
+        "Tests/PushRegistrationTests.swift",
+        "Tests/UsageEventsTests.swift"
+      ]
+    },
+    {
+      "area": "locations",
+      "files": [
+        "Tests/BlockCadastreTests.swift",
+        "Tests/CadastrePartialSearchTests.swift",
+        "Tests/CadastreSearchTests.swift",
+        "Tests/DeviceLocationTests.swift",
+        "Tests/HistoryEntryFlowTests.swift",
+        "Tests/HistoryRemovalTests.swift",
+        "Tests/LocationGeometryTests.swift",
+        "Tests/OrthophotoTests.swift",
+        "Tests/ParcelCommentsTests.swift",
+        "Tests/ParcelFocusTests.swift",
+        "Tests/ParcelHistoryTests.swift",
+        "Tests/ParcelHistoryViewTests.swift",
+        "Tests/ParcelNicknameTests.swift",
+        "Tests/ParcelOwnersTests.swift",
+        "Tests/ParcelProjectionTests.swift",
+        "Tests/ParcelTapTests.swift",
+        "Tests/ParcelTasksTests.swift",
+        "Tests/SatelliteParcelMapStyleTests.swift",
+        "Tests/SpatialImportDestinationTests.swift",
+        "Tests/SpatialImportTests.swift"
+      ]
+    },
+    {
+      "area": "field-work",
+      "files": [
+        "Tests/ActivityCorrectionTests.swift",
+        "Tests/ActivityDiaryTests.swift",
+        "Tests/ActivityEntryTests.swift",
+        "Tests/ActivityRowTests.swift",
+        "Tests/ArchetypeRefusalTests.swift",
+        "Tests/FarmRecordTests.swift",
+        "Tests/FieldOperationLinesTests.swift",
+        "Tests/FieldOperationTests.swift",
+        "Tests/ItemsDecodeTests.swift",
+        "Tests/JournalFilterTests.swift",
+        "Tests/JournalFoldTests.swift",
+        "Tests/LogEntryTypeTests.swift",
+        "Tests/MachinesTests.swift",
+        "Tests/MechanisatorHomeTests.swift",
+        "Tests/NewTaskTests.swift",
+        "Tests/OutboxTests.swift",
+        "Tests/OutboxTreatmentTests.swift",
+        "Tests/SowingTests.swift",
+        "Tests/TaskBulkRemovalTests.swift",
+        "Tests/TaskCloseTests.swift",
+        "Tests/TaskCommentsTests.swift",
+        "Tests/TaskEditTests.swift",
+        "Tests/TaskParcelMapTests.swift",
+        "Tests/TaskParcelsStepTests.swift",
+        "Tests/TaskParcelsTests.swift",
+        "Tests/TaskRemovalTests.swift",
+        "Tests/TaskRowDateTests.swift",
+        "Tests/TransitionTests.swift",
+        "Tests/TreatmentCheckTests.swift",
+        "Tests/TreatmentCorrectionTests.swift",
+        "Tests/TreatmentEntryTests.swift",
+        "Tests/TreatmentFinishTests.swift",
+        "Tests/TreatmentMapTests.swift",
+        "Tests/TreatmentRemovalTests.swift",
+        "Tests/TreatmentSaveTests.swift",
+        "Tests/TypedProductTests.swift",
+        "Tests/WorkItemModelsTests.swift",
+        "Tests/WorkItemSummaryTests.swift"
+      ]
+    },
+    {
+      "area": "shell-design",
+      "files": [
+        "Tests/AccessibilityTests.swift",
+        "Tests/AppRouterTests.swift",
+        "Tests/AppThemeTests.swift",
+        "Tests/BottomTabsTests.swift",
+        "Tests/BulgarianLayoutTests.swift",
+        "Tests/BulgarianLetterformTests.swift",
+        "Tests/ChartScrubRatchetTests.swift",
+        "Tests/DashboardScreenTests.swift",
+        "Tests/DashboardTests.swift",
+        "Tests/FieldRowLayoutTests.swift",
+        "Tests/FloatingBackTests.swift",
+        "Tests/FormSurfaceTests.swift",
+        "Tests/HapticSiteTests.swift",
+        "Tests/ListChromeTests.swift",
+        "Tests/MenuSheetCloseTests.swift",
+        "Tests/NachaloBlocksTests.swift",
+        "Tests/PaletteTokenTests.swift",
+        "Tests/PromptRoomTests.swift",
+        "Tests/ScrollChromeTests.swift",
+        "Tests/SoftHyphensTests.swift",
+        "Tests/SolidChromeTests.swift",
+        "Tests/TabPressTests.swift",
+        "Tests/TabloRevampTests.swift",
+        "Tests/VendoredTokensTests.swift"
+      ]
+    },
+    {
+      "area": "market",
+      "files": [
+        "Tests/BoardFarmsTests.swift",
+        "Tests/CalculatorPayloadTests.swift",
+        "Tests/CalculatorScopeTests.swift",
+        "Tests/CostBreakdownTests.swift",
+        "Tests/CostEntryTests.swift",
+        "Tests/CostIdempotencyTests.swift",
+        "Tests/CostRemovalTests.swift",
+        "Tests/CostResetTests.swift",
+        "Tests/CostSaveOutcomeTests.swift",
+        "Tests/CropSheetTests.swift",
+        "Tests/ExchangeMapTests.swift",
+        "Tests/ExchangeMessagingScreenTests.swift",
+        "Tests/ExchangeMessagingTests.swift",
+        "Tests/ExchangeModelsTests.swift",
+        "Tests/ExchangePagingTests.swift",
+        "Tests/ExchangeRegionFilterTests.swift",
+        "Tests/InsurancePremiumTests.swift",
+        "Tests/InvoiceTests.swift",
+        "Tests/ListingCustodyTests.swift",
+        "Tests/ListingEditTests.swift",
+        "Tests/ListingRowTests.swift",
+        "Tests/MessagingLayoutTests.swift",
+        "Tests/OverheadSheetTests.swift",
+        "Tests/PrivateConversationsTests.swift",
+        "Tests/PromotionsTests.swift",
+        "Tests/TrendsTests.swift",
+        "Tests/ZarnoBorsaSourceTests.swift"
+      ]
+    },
+    {
+      "area": "social-ai-content",
+      "files": [
+        "Tests/AssistantAnswerTests.swift",
+        "Tests/AssistantCompleteTreatmentTests.swift",
+        "Tests/AssistantDocumentTests.swift",
+        "Tests/AssistantMemoryTests.swift",
+        "Tests/AssistantPromotionTests.swift",
+        "Tests/AssistantProposalTests.swift",
+        "Tests/AssistantStreamTests.swift",
+        "Tests/AssistantTests.swift",
+        "Tests/ChannelCardTests.swift",
+        "Tests/ChannelDigestTests.swift",
+        "Tests/ChannelMediaTests.swift",
+        "Tests/ChannelPagingTests.swift",
+        "Tests/ChannelSearchTests.swift",
+        "Tests/ChannelUnreadTests.swift",
+        "Tests/ChannelsTests.swift",
+        "Tests/ChatKitBoundaryTests.swift",
+        "Tests/DirectMessagesTests.swift",
+        "Tests/FarmBrandTests.swift",
+        "Tests/FarmDirectoryTests.swift",
+        "Tests/ForYouTests.swift",
+        "Tests/LibraryTests.swift",
+        "Tests/NewsStoreTests.swift",
+        "Tests/NewsTapeLayoutTests.swift",
+        "Tests/NewsTopicsTests.swift",
+        "Tests/PublicFarmTests.swift",
+        "Tests/PublishAsFarmTests.swift",
+        "Tests/RichTextTests.swift",
+        "Tests/TapeScrollViewTests.swift"
+      ]
+    },
+    {
+      "area": "agronomy",
+      "files": [
+        "Tests/AgroBenchmarksTests.swift",
+        "Tests/AgroCalendarTests.swift",
+        "Tests/AgroThresholdsTests.swift",
+        "Tests/CampaignProgressTests.swift",
+        "Tests/DailyWeatherTests.swift",
+        "Tests/FarmRiskTests.swift",
+        "Tests/LunarTests.swift",
+        "Tests/RainSinceTests.swift",
+        "Tests/RiskAnalysisTests.swift",
+        "Tests/RiskExplanationTests.swift",
+        "Tests/RiskTrendTests.swift",
+        "Tests/RiskWithinFieldTests.swift",
+        "Tests/SoilGuideTests.swift",
+        "Tests/VegetationIndexTests.swift",
+        "Tests/WeatherPointTests.swift",
+        "Tests/WeatherTests.swift",
+        "Tests/WindFieldTests.swift"
+      ]
+    },
+    {
+      "area": "cross-cutting",
+      "files": [
+        "Tests/BgDateTests.swift",
+        "Tests/CommodityNameTests.swift",
+        "Tests/CrashReportingTests.swift",
+        "Tests/FixtureSeamTests.swift",
+        "Tests/ParityGapTests.swift",
+        "Tests/PrivacyManifestTests.swift",
+        "Tests/SignOutHygieneTests.swift",
+        "Tests/Fixtures/ (97 files: 95 JSON, assistant-stream-answer.txt, voice-tone.m4a, README.md)",
+        "A11yShots/A11yShotsTests.swift"
+      ]
+    }
+  ],
+  "traps": [
+    {
+      "trap": "There is no HTTP mock seam in the iOS test target, so outgoing-request contracts are proved by reading source text",
+      "evidence": "Tests/CostIdempotencyTests.swift:19, Tests/FarmProfileLockTests.swift:16, Tests/FieldOperationLinesTests.swift:214, Tests/JournalFilterTests.swift:236, Tests/NewsStoreTests.swift:9 and Tests/ResponseCacheTests.swift:243 all state there is no URLProtocol seam in Tests/",
+      "androidImplication": "Build MockWebServer (or a fake OkHttp Call.Factory) into the test harness in phase 0. Port the header, Idempotency-Key, If-Match, ETag/304, 426/429/503 and Retry-After assertions as runtime tests. Port a source-text rule only where it is genuinely structural."
+    },
+    {
+      "trap": "Guards that silently guarded nothing",
+      "evidence": "ci.yml:844 (an earlier URL-scheme check used grep -A3 and stopped one line short; it is now -A6). ci.yml:524 (bundle.unit-test vs bundle.unit-testing spellings). Tests/ClientHeaderTests.swift (a single-line URLRequest( scan missed a five-line constructor). The warning grep was once lowercase-only. The Debug Agrent.debug.dylib split hid symbols from an executable-only seam scan (.github/scripts/seam-scan.py scans every Mach-O).",
+      "androidImplication": "Every Android guard needs a zero-population tripwire, a positive control and a mutation fixture. The seam scan must cover every classes*.dex and assets/, not one file, with the debug build as a control that must match."
+    },
+    {
+      "trap": "A skipped test reads green",
+      "evidence": "Tests/FixtureSeamTests.swift:664-668 says 'A MISSING FIXTURE IS A FAILURE, NOT A SKIP'. XCTSkip is used only for runtime capability: Tests/AccountPictureTests.swift (HEIC encoding) and Tests/ScrollChromeTests.swift (assistive technology running). ci.yml fails on 0 executed tests.",
+      "androidImplication": "No @Ignore/assumeTrue for fixture presence. CI parses the JUnit XML, fails on 0 executed, and reports skipped counts in the job summary."
+    },
+    {
+      "trap": "The device locale is en_BG, so platform date formatting comes out in English",
+      "evidence": "Tests/BgDateTests.swift doc line ('The phone this app is tested on reports AppleLocale = en_BG'); the ci.yml BgDate and chart-axis guards",
+      "androidImplication": "Never format with Locale.getDefault() or DateFormat.getDateInstance. One BgDate.kt with an explicit bg-BG locale and the Europe/Sofia zone, tested under Robolectric with en-rBG and en-rUS qualifiers. Lint-ban the alternatives."
+    },
+    {
+      "trap": "Strict enums and required fields broke screens when the server sent a value the client did not know",
+      "evidence": "Tests/LogEntryTypeTests.swift and Tests/WorkItemModelsTests.swift (LogEntryType shipped 6 cases against the server's 10); Tests/WorkItemSummaryTests.swift (the list route sends a projection); the LenientDecodable .unknown pattern; Tests/DecoderToleranceTests.swift",
+      "androidImplication": "kotlinx-serialization throws on unknown enum values by default. Give every server enum a custom serializer with an UNKNOWN fallback, configure ignoreUnknownKeys=true and explicitLeniency, make optional-by-spec fields nullable, and port the absent/null tolerance probe."
+    },
+    {
+      "trap": "Money and tonnage are JSON numbers that must not become floating point",
+      "evidence": "Tests/WireDecimalTests.swift ('Every money and tonnage field on the grain routes is z.number()')",
+      "androidImplication": "Decode into BigDecimal from the raw JSON literal with a custom serializer; never Double. Render through a Bulgarian formatter."
+    },
+    {
+      "trap": "A day is not an instant, and the wire mixes three date shapes",
+      "evidence": "Tests/VegetationIndexTests.swift ('\"2026-09-19\" is a DAY, not an instant'); Tests/ParcelHistoryTests.swift (AllThreeDateShapesParse); Tests/InstantParsingTests.swift (BgDate.parseInstant replaced two ISO8601DateFormatters)",
+      "androidImplication": "Model days as LocalDate and instants as Instant with separate serializers. Accept fractional seconds and date-only forms explicitly. Never parse a day through a zoned instant."
+    },
+    {
+      "trap": "Path encoding on the wire differs from what the builder returns",
+      "evidence": "Tests/PathEncodingTests.swift asserts the bytes on the wire through APIClient.url(for:), including that '_' passes through untouched (#122)",
+      "androidImplication": "OkHttp's HttpUrl.addPathSegment and addEncodedPathSegment escape differently. Test the request line MockWebServer records, including Cyrillic search terms and cadastral numbers with dots."
+    },
+    {
+      "trap": "The UI-test seam leaking into a store build",
+      "evidence": "project.yml Release EXCLUDED_SOURCE_FILE_NAMES; the ci.yml 'UI test seam is DEBUG-only' guard; .github/scripts/seam-scan.py run in both ci.yml and testflight.yml",
+      "androidImplication": "Use the src/debug source set so release cannot compile the seam. Still scan the release AAB/APK against the debug control, because a later refactor that moves a class to main would otherwise pass silently."
+    },
+    {
+      "trap": "Outward-facing writes must never fire from development, CI or screenshots",
+      "evidence": "CLAUDE.md house rule 'Outward-facing writes ship unfired'; Agrent/Debug/FixtureURLProtocol.swift refuses non-GET with 501 WRITE_REFUSED; FixtureSeamTests testNoMessagingWritePathHasAFixture; A11yShots is read-only by policy",
+      "androidImplication": "The same refusal in the debug interceptor. Play's pre-launch report crawls uploaded builds on real devices: disable it or give it no credentials, and never give it the demo account that the App access form needs for review."
+    },
+    {
+      "trap": "UI test bundles cannot link the app, so seam constants were copied",
+      "evidence": "A11yShots/A11yShotsTests.swift duplicates the launch-argument literals; FixtureSeamTests checks the app side",
+      "androidImplication": "Robolectric, Roborazzi and instrumented tests can depend on the app module, so share one SeamArgs object rather than copying the strings."
+    },
+    {
+      "trap": "Build numbers are strings on iOS and integers on Play",
+      "evidence": ".github/workflows/testflight.yml (BUILD = run_number.run_attempt); Tests/AppVersionTests.swift ('0.1.0 (5.1)')",
+      "androidImplication": "versionCode = run_number*100 + run_attempt (monotonic and inside Play's ceiling). A retried run must still produce a new code. The in-app version string should keep the iOS «x.y.z (run.attempt)» form."
+    },
+    {
+      "trap": "A rebase merge means the landed commit was never tested on the branch",
+      "evidence": ".github/workflows/ci.yml concurrency cancels superseded PR runs but never a master run",
+      "androidImplication": "Copy the concurrency expression exactly. The Play upload runs after master CI on the landed SHA, not on the PR head."
+    },
+    {
+      "trap": "Generated design tokens and mirrored copy are keyed to iOS only",
+      "evidence": "scripts/sync-design-tokens.sh vendors design/Tokens.swift. agri-saas scripts/generate-tokens.mjs emits only CSS and Tokens.swift. agri-saas tests/guards/ios-mirrored-copy.json (13 labels, 134 strings) is keyed by iOS file path under Agrent/. scripts/check-mirrored-copy.sh",
+      "androidImplication": "Both need agri-saas changes (a Kotlin token emitter and an Android pin file) before Android can have the same drift protection. Until then, hand-ported tokens or strings will drift silently."
+    },
+    {
+      "trap": "The contract version gates the server's 426",
+      "evidence": "Tests/ClientHeaderTests.swift pins contractVersion at 3. agri-saas src/lib/api/contract-version.ts has API_CONTRACT_VERSION = 3, and the server answers 426 to a client below its minimum. agri-saas src/lib/observability/usage-counter.ts KNOWN_PLATFORMS already includes 'android'",
+      "androidImplication": "Send X-Agrent-Client: android/<major>.<minor> and x-agrent-client-version: <the contract the build implements> on every request, through one interceptor. Port the iOS 426 behaviour: the outbox stops and the banner says the build is too old (OutboxTests 426 cases)."
+    },
+    {
+      "trap": "The skeleton depends on a deprecated security library while the house rule is zero warnings and no deprecated APIs",
+      "evidence": "/home/user/agrent-android/app/build.gradle.kts:52 uses androidx.security:security-crypto:1.1.0-alpha06; agrent-ios CLAUDE.md Warnings row ('No new source warnings: no deprecated APIs'). Jetpack Security Crypto was deprecated upstream (verify the current status before relying on it)",
+      "androidImplication": "Store tokens with an Android Keystore AES-GCM key (or Tink) behind a TokenStore interface with a test seam, as SignOutHygieneTests injects a Keychain seam."
+    },
+    {
+      "trap": "Play's target-API rule moves every year",
+      "evidence": "/home/user/agrent-android/app/build.gradle.kts targetSdk = 35. testflight.yml has the iOS analogue (it requires a released iOS 27+ SDK)",
+      "androidImplication": "Add a CI check that targetSdk meets the current Play requirement. Verify in Play Console before the first upload; an API 36 floor is expected for updates after 2026-08-31."
+    },
+    {
+      "trap": "The skeleton applicationId differs from the iOS bundle id and is permanent once uploaded",
+      "evidence": "/home/user/agrent-android/app/build.gradle.kts:13 applicationId = \"bg.agrent\"; agrent-ios project.yml bundle bg.agrent.app; the auth redirect scheme bg.agrent.android is already on the agri-saas allowlist",
+      "androidImplication": "Decide before the first Play upload; App Links assetlinks.json and push registration are keyed by it."
+    },
+    {
+      "trap": "Memory limits on the build host",
+      "evidence": "agrent-ios CLAUDE.md: 'Limited memory -> one xcodebuild at a time'",
+      "androidImplication": "Cap org.gradle.jvmargs and kotlin.daemon.jvmargs. Avoid parallel Robolectric forks beyond the runner's RAM. Run one Gradle invocation at a time locally."
+    }
+  ],
+  "openQuestions": [
+    {
+      "question": "Which applicationId does the Play app ship under?",
+      "why": "A Play package name is permanent. App Links (assetlinks.json), FCM registration and any server allowlist key on it. The skeleton uses bg.agrent while iOS uses bg.agrent.app.",
+      "options": [
+        "bg.agrent.app (same as the iOS bundle id)",
+        "bg.agrent (current skeleton)",
+        "bg.agrent.android (same as the auth redirect scheme)"
+      ],
+      "recommended": "bg.agrent.app: one identifier across both stores and the server, and nothing has been uploaded yet. Keep the redirect scheme bg.agrent.android, which is already allowlisted; the scheme does not have to equal the package."
+    },
+    {
+      "question": "Should Android share the iOS fixture files, and how?",
+      "why": "Synthetic fixtures are expensive to get right (shape measured from the wire, hard cases, no real data). Two copies would drift, and decode parity between clients is the point.",
+      "options": [
+        "Vendor from agrent-ios at a recorded SHA with a sync script and --check (like tokens)",
+        "Git submodule of agrent-ios",
+        "Move fixtures into agri-saas or a shared repo both clients vendor",
+        "Independent Android fixtures"
+      ],
+      "recommended": "Vendor from agrent-ios with a recorded SHA and hash check, plus a weekly drift job. It is the least coupling and follows the existing house pattern."
+    },
+    {
+      "question": "Should screenshot tests gate Android CI, unlike iOS A11yShots, which is local-only?",
+      "why": "Roborazzi runs on the JVM on Linux, so the cost that kept A11yShots out of CI does not apply. But golden images need review and update discipline.",
+      "options": [
+        "Local-only like iOS",
+        "Roborazzi verify on every PR with committed goldens",
+        "Roborazzi on CI as report-only (upload a diff artifact, never fail)"
+      ],
+      "recommended": "Roborazzi verify on PRs for a small high-value set: every screen at default and fontScale 2.0 in dark and «Слънце». Record the full matrix locally, like scripts/a11y-shots.sh."
+    },
+    {
+      "question": "Should there be emulator (instrumented) tests in CI?",
+      "why": "Robolectric covers most UI and lifecycle behaviour. A few things (Keystore, App Links verification, Credential Manager, real rendering) need a device. Emulators on GitHub Linux runners are slow and flaky.",
+      "options": [
+        "None: Robolectric only",
+        "One emulator smoke job on master via android-emulator-runner with KVM",
+        "Firebase Test Lab on master",
+        "Instrumented tests local-only"
+      ],
+      "recommended": "Robolectric for the bulk, plus one emulator smoke job on master only (launch on the fixture seam, sign-in screen renders, the Keystore round trip). Not required on PRs."
+    },
+    {
+      "question": "What is the Android analogue of «always upload to TestFlight after a PR» and of the public link «Публичен линк»?",
+      "why": "TestFlight external distribution with a public link maps to Play's open testing, which has its own review. Internal testing has no review but is limited to listed testers (up to 100).",
+      "options": [
+        "Every master merge uploads to internal testing; promotion to open testing by dispatch",
+        "Every master merge uploads to internal AND promotes to open testing automatically",
+        "Closed testing track with a Google Group as the public analogue"
+      ],
+      "recommended": "Upload automatically to internal testing on every master merge that touches the app, and promote to open testing automatically too if the owner wants exact parity with «Публичен линк». Ask the owner, because open testing builds are visible to anyone with the link."
+    },
+    {
+      "question": "Is the Play developer account a personal or an organisation account?",
+      "why": "New personal accounts must run a closed test with at least 12 opted-in testers for 14 days before production access. Organisation accounts need a D-U-N-S number but skip this. This decides the first-release timeline.",
+      "options": [
+        "Organisation account (D-U-N-S)",
+        "Personal account plus a 14-day closed test with 12+ testers",
+        "Existing account the owner already holds"
+      ],
+      "recommended": "Organisation account, if a legal entity exists, to avoid the 14-day gate. Otherwise start the 12-tester closed test as early as the first internal build."
+    },
+    {
+      "question": "Which upload mechanism should the Play workflow use?",
+      "why": "iOS uses xcodebuild export plus self-tested Python helpers against the App Store Connect API, with actions pinned by SHA. A third-party Gradle plugin or action would hold the service-account key.",
+      "options": [
+        "Self-tested Python helper over the Android Publisher API (house pattern)",
+        "Gradle Play Publisher plugin",
+        "fastlane supply",
+        "A SHA-pinned upload action"
+      ],
+      "recommended": "A self-tested Python helper (play-upload.py --self-test run in the guards job), mirroring distribute-external.py. Small surface, auditable, no extra plugin with credential access."
+    },
+    {
+      "question": "Who adds the Kotlin design-token emitter and the Android mirrored-copy pin in agri-saas?",
+      "why": "agri-saas generate-tokens.mjs emits only CSS and Tokens.swift, and ios-mirrored-copy.json is keyed by iOS paths. Without these, Android has no drift protection for colours or legally/UX-pinned copy.",
+      "options": [
+        "agri-saas PRs first (Tokens.kt emitter, android-mirrored-copy.json), then vendor",
+        "Android reads design/tokens.json at build time through a Gradle task",
+        "Hand-port tokens and copy, and accept drift"
+      ],
+      "recommended": "agri-saas PRs first: a Kotlin emitter alongside the Swift one, and a per-client pin file. Android then vendors with a hash check exactly as iOS does."
+    },
+    {
+      "question": "Is push in scope for Android v1, given the server registers APNs tokens per farm?",
+      "why": "PushRegistrationTests, APNsEnvironmentTests and PushLinkTests encode an APNs-specific flow. FCM needs a server transport that this inventory did not find.",
+      "options": [
+        "Ship v1 without push (in-app «Известия» only) and file an agri-saas FCM issue",
+        "Block v1 on server FCM support",
+        "Use the person live stream (LiveUpdates SSE) while the app is open"
+      ],
+      "recommended": "Ship without push, keep «Известия» and the live stream, and file the agri-saas FCM transport as its own issue."
+    },
+    {
+      "question": "Which contract version and client header should Android 1.0 send?",
+      "why": "The server gates on x-agrent-client-version (426 below its minimum) and records X-Agrent-Client per platform. iOS pins 3 and raises it only in a release that understands the newer contract.",
+      "options": [
+        "android/<major>.<minor> with contract 3",
+        "Start lower to match an older iOS behaviour set"
+      ],
+      "recommended": "android/<major>.<minor> with contract 3: Android is built against today's spec, and the server already lists android in KNOWN_PLATFORMS."
+    },
+    {
+      "question": "Should Sentry be the same project as iOS, and how is the DSN injected?",
+      "why": "iOS injects AGRENT_SENTRY_DSN only in the TestFlight build and uploads dSYMs. Android needs ProGuard mapping upload, or R8 stack traces are unreadable.",
+      "options": [
+        "Same Sentry project with a platform tag",
+        "Separate Android project",
+        "No crash reporting in v1"
+      ],
+      "recommended": "A separate Android project in the same organisation, with the DSN injected through a Gradle property only in the Play workflow, mapping uploaded non-blocking, and the same 'no person, no address' scrubbing proved by a test."
+    },
+    {
+      "question": "Should Android mirror the iOS lower-left floating back arrow or use the system back gesture?",
+      "why": "FloatingBackTests and MenuSheetCloseTests encode an iOS-specific navigation idiom. Android has predictive system back, which users expect, and hiding it fights the platform.",
+      "options": [
+        "Mirror the floating arrow and also honour system back",
+        "System back only, no floating arrow",
+        "Floating arrow only on map screens"
+      ],
+      "recommended": "Honour predictive system back everywhere, and keep the floating arrow only where iOS uses it over full-bleed maps. Port the 'every surface has a way out' test as a navigation test."
+    },
+    {
+      "question": "What is the minSdk?",
+      "why": "The skeleton uses minSdk 26. Rural farm phones skew old. java.time and the Keystore behaviour differ below 26.",
+      "options": [
+        "26 (skeleton; java.time native)",
+        "24 with core library desugaring",
+        "28"
+      ],
+      "recommended": "26, unless the owner has data showing many users below Android 8, with a CI NewApi lint gate at 0."
+    }
+  ]
+}
