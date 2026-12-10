@@ -36,7 +36,7 @@ phase file still carries the old default, this table wins and the next session t
 | # | Topic (ROADMAP Q) | Decision | Roadmap effect |
 |---|---|---|---|
 | 16 | Play publisher (Q1) | **The same legal entity that publishes the iOS app.** Request its D-U-N-S now. Entity details live only in the Play Console, never in this public repo. | P0.3b |
-| 17 | Cloud project (Q3) | **A new dedicated project** for Test Lab, FCM and the Play upload service account, owned by the organisation, pay-as-you-go with a budget alert. Not `hazel-design-419410`. | P0.2c, P1.4c, P10 |
+| 17 | Cloud project (Q3) | **A new dedicated project, `agrent-android`** (created 2026-12-10, Firebase added; APIs on: Firebase, FCM, Play Developer, Test Lab, Tool Results). Not `hazel-design-419410`. The owner's Google account has no Cloud organisation, so the project sits under that account rather than an organisation. **No billing for now** (owner, 2026-12-10): the project stays on the free plan; billing is linked, with a €20/month alert, only if Test Lab refuses or its free allowance runs out. | P0.2c, P1.4c, P10 |
 | 18 | Weather licence (Q29) | **The paid Open-Meteo plan is required before production (P18), not before open testing.** The endpoint supports `OPEN_METEO_API_KEY` from day one; open testing (P10.3) runs on the free host. | P1.7; the P10.3 gate drops it; P18.1 gains it; P19.2 follows it |
 | 19 | Kill switch / minimum version (Q32) | **Build both**: P1.9-B (per-platform minimum client version) and P1.9-D (a per-platform kill switch). Both are ruled, not triggered, and must be live before P18. | P1.9-B, new P1.9-D, P2.6 client half, P18.3 |
 | 20 | Response cache (Q42) | **Encrypt every entry** with an AndroidKeyStore AES-GCM key, on top of file-based encryption. | P4.6a |
