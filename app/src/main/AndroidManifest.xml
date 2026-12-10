@@ -1,13 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!--
+      Backup is OFF, in every form. Auto Backup would copy the token store and the response
+      cache to Google Drive; a restore then meets an AndroidKeyStore key that no longer exists.
+      allowBackup="false" is ignored for device-to-device transfer on API 31+, so
+      dataExtractionRules excludes every domain there too, and fullBackupContent repeats the
+      exclusions for API 29-30.
+
+      localeConfig only takes effect on API 33+ (the per-app language setting); older phones
+      ignore it, which is fine because the app ships Bulgarian alone. Hence tools:targetApi.
+
+      No component declares android:process: token refresh must stay in one process, because
+      reusing a refresh token from a second process revokes the whole token family.
+    -->
     <application
-        android:name=".AgrentApp"
-        android:label="Agrent"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Agrent">
+        android:theme="@style/Theme.Agrent"
+        tools:targetApi="33">
 
         <activity
             android:name=".MainActivity"
@@ -18,15 +37,24 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- The OAuth callback. `singleTask` above matters: without it the
-                 redirect starts a SECOND activity instance and the PKCE verifier
-                 held in the first is lost, producing an `invalid_grant` that
-                 looks like a server fault. -->
+            <!--
+              The OAuth callback. `singleTask` above matters: without it the redirect starts a
+              SECOND activity instance and the PKCE verifier held in the first is lost, producing
+              an `invalid_grant` that looks like a server fault.
+
+              The scheme must agree in THREE places or sign-in fails with
+              `redirect_uri_not_allowed`: this filter (from gradle.properties agrent.authScheme),
+              AuthRedirect.kt (from BuildConfig.AUTH_SCHEME, the same property), and the
+              server's NATIVE_AUTH_REDIRECT_ALLOWLIST, where bg.agrent.android is live
+              (probed 2026-12-09: 307 for it, 400 for an unlisted scheme).
+            -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="${authScheme}" android:host="auth" />
+                <data
+                    android:host="auth"
+                    android:scheme="${authScheme}" />
             </intent-filter>
         </activity>
     </application>

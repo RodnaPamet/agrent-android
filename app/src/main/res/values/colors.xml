@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The icon shell, read from agri-saas public/icon.svg (#05231B). agrent-ios project.yml's
+         comment says #0b1220; the SVG is what the web and the icon actually draw. -->
+    <color name="ic_launcher_background">#05231B</color>
+</resources>

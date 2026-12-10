@@ -1,0 +1,5 @@
+package bg.agrent.core
+
+import android.content.Context
+
+fun needsAContext(context: Context) = context.packageName

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The default resources are Bulgarian. There is no values-en, on purpose. -->
+<resources>
+    <string name="app_name" translatable="false">Agrent</string>
+    <string name="version_label">Версия %1$s</string>
+</resources>
