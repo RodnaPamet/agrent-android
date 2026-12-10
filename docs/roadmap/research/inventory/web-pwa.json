@@ -1,0 +1,453 @@
+{
+  "summary": "On Android Chrome the web app is already an installable, offline-first PWA, and on Android it is STRONGER than on iOS: Chrome mints a WebAPK from agri-saas/public/manifest.webmanifest (start_url /tenants, display standalone, portrait-primary, no `id`, no related_applications), the service worker agri-saas/public/sw.js serves the shell/RSC/document caches offline, caches a narrow allowlist of field GETs, holds a bounded same-origin basemap pack, and - the capability iOS lacks - replays the IndexedDB outbox via Background Sync (`flush-outbox` tag) even with the app closed. Seven write surfaces (8 routes: field-op line marks, task status, farm-task create, location operation, journal create/edit, treatments with completeWhen, journal photos) queue through one shared outbox with a hard-won policy (park-never-delete, receipts, idempotency key minted before the first attempt, per-operator attribution verified against /api/offline/whoami, 401/403/409/426/429 arms). Web Push exists end to end (PushOptIn -> POST /push-subscriptions -> web-push/VAPID -> fcm.googleapis.com endpoint -> SW `push` handler) but was measured DEAD in production on 2026-10-20 (VAPID unset, zero platform='WEB' rows) and is only reachable from the /field/[taskId] page, so an Android PWA user most likely receives no push today. Nothing about Android has ever been measured on a real device (only Playwright's Pixel 5 emulation): persist() verdict, eviction behaviour, Background Sync retry exhaustion and notification rendering are all unknown on Android. For the native app this means: the Android gain list is smaller than iOS's (background replay already works in the PWA), push needs a NEW transport (FCM HTTP v1 tokens fit neither the Web Push columns nor the hex APNs token schema), and coexistence needs explicit design - assetlinks.json does not exist (and would be 307'd to /login like the AASA was), the manifest has no related_applications, a phone with both clients would get duplicate pushes and run two invisible-to-each-other outboxes.",
+  "capabilities": [
+    {
+      "capability": "Installability / Add to Home Screen",
+      "howWebDoesIt": "Web app manifest linked from the root layout; InstallPrompt captures `beforeinstallprompt` on Android/Chromium, suppresses the mini-infobar and shows its own banner (Install / Not now, 7-day snooze in localStorage `agri.install.snoozeUntil`), mobile-only, hidden when standalone, suppressed on auth surfaces (#2099) and under NEXT_PUBLIC_TEST_MODE. iOS gets a Share-sheet hint instead.",
+      "evidence": "agri-saas/public/manifest.webmanifest (name 'Agrent — Field Operations', start_url /tenants, scope /, display standalone, orientation portrait-primary, icons svg + 192/512 png 'any maskable'; NO id, lang, shortcuts, screenshots, share_target, related_applications); agri-saas/src/app/layout.tsx:30 (`manifest: '/manifest.webmanifest'`, themeColor #05231B); agri-saas/src/components/pwa/InstallPrompt.tsx; agri-saas/src/components/pwa/ServiceWorkerRegistrar.tsx (showInstallPrompt=false on auth surface); agri-saas/src/lib/pwa/display-mode.ts",
+      "worksOnAndroidChromeToday": "Yes - Chrome fires beforeinstallprompt and installs a WebAPK (launcher icon, own task, standalone). Unmeasured on a real device; only Playwright 'mobile-android' (devices['Pixel 5'], Chromium engine) emulation exists (agri-saas/playwright.config.ts:100).",
+      "androidNativeImplication": "The native app will sit beside an installed WebAPK with the same name/icon. Decide whether Chrome should keep offering the PWA install on Android (see related_applications / prefer_related_applications open question). Do not change manifest start_url without adding `id: \"/tenants\"` first, or existing installs fork."
+    },
+    {
+      "capability": "Service worker app shell and offline navigation",
+      "howWebDoesIt": "Classic SW: STATIC cache (stale-while-revalidate, 750-entry cap), PAGE cache (network-first documents, 4 MB), RSC cache (flight payloads, prefetch-excluded, 4 MB), warm-document-on-RSC, shell fallback ONLY for launch URLs (/ and /tenants) because start_url always redirects (opaque redirect can never be cached), an honest offline document otherwise. No skipWaiting and no clients.claim: a new worker waits for operator consent (UpdateAvailableBanner -> SKIP_WAITING). SW_REVISION is a content hash; SW_VERSION message reports it.",
+      "evidence": "agri-saas/public/sw.js:25-117 (caches + budgets), :236 networkFirstRsc, :283 SHELL_FALLBACK_PATHS, :382 install (no skipWaiting), :691-858 fetch handler (incl. the iPhone-measured #851 start_url and wrong-screen fallback notes), :1251 message handler",
+      "worksOnAndroidChromeToday": "Yes (Chrome supports all of it); the offline cold-launch behaviour was only ever measured on an iPhone (2026-09-10/11 notes in sw.js).",
+      "androidNativeImplication": "Native shell has no equivalent problem but must keep the two USER-VISIBLE lessons: an offline route with no data says so honestly (never silently renders a different screen), and an update must never hot-swap under an operator with queued work (Play in-app update: flexible, never immediate while the outbox is non-empty)."
+    },
+    {
+      "capability": "Offline read model (cached farm data)",
+      "howWebDoesIt": "Three layers: (1) SW DATA_CACHE network-first for an allowlist only: /locations/{id}, /locations/{id}/parcels, parcel MVT tiles, /field-operations/{id}, /tasks/{id}, /farm-tasks (8 MB budget; holds Epic-B-encrypted fields like Task.description DECRYPTED); (2) localStorage field-op snapshot `agri.offline.fieldop.v1.<taskId>` written by OfflineFieldPanel as cold-offline render source; (3) persistent SWR cache (localStorage + IndexedDB) with a PERSISTABLE_PATHS allowlist (journal, farm-tasks, locations, exchange/listings, items, units, parcels/by-crop, offers, library), namespaced by user AND tenant, 24h TTL, SWR_CACHE_VERSION kill-switch.",
+      "evidence": "agri-saas/public/sw.js:518-573 (isFieldDataRequest, networkFirstData); agri-saas/src/lib/offline/field-snapshot.ts; agri-saas/src/lib/swr/persistent-cache.ts:147-212",
+      "worksOnAndroidChromeToday": "Yes while storage survives; best-effort storage, eviction behaviour on Android never measured.",
+      "androidNativeImplication": "Native needs its own bounded on-disk cache keyed by user+farm (iOS: ResponseCache) with the SAME allowlist discipline - no /leases, /reports/rent-roll (lessorName/lessorEik third-party PII), no messaging/admin. Port the 24h age-out and sign-out purge."
+    },
+    {
+      "capability": "Offline write outbox (queue-and-sync)",
+      "howWebDoesIt": "IndexedDB db `agri-offline` v2 (stores `outbox` + `delivered` receipts); one module-scoped queue truth (outbox-state.ts) and shared flush lock; submit() tries network first with outboxHeaders() (Idempotency-Key = OutboxId minted up front, If-Match for versioned writes) and enqueues on no-signal/5xx/408/429/409. Surfaces and routes: OfflineFieldPanel PATCH /field-operations/{taskId}/parcels/{lineId}; ParcelDetailSheet POST /locations/{id}/operations; MyWorkClient POST /tasks/{id}/status; FarmTasksClient POST /farm-tasks; JournalEntryModal POST /journal + PATCH /journal/{id}; TreatmentEntryModal POST /journal/treatments (completeWhen parcelCount); JournalPhotosTab POST /journal/{entryId}/files (photo Blob, 8 MiB cap). Page drain = sync.ts; SW drain = hand-mirrored copy in sw.js.",
+      "evidence": "agri-saas/src/lib/offline/outbox.ts (CompletionExpectation :180, outboxHeaders :334, MAX_QUEUED_PHOTO_BYTES :247, SupersedeTarget :150); agri-saas/src/lib/offline/sync.ts (policy header, MAX_ATTEMPTS=8 :117, unblockAuthParks :209); agri-saas/src/lib/offline/idb-outbox.ts:25-44; agri-saas/src/lib/offline/outbox-state.ts; agri-saas/src/lib/offline/use-offline-sync.ts; agri-saas/src/app/t/[tenantSlug]/(app)/journal/TreatmentEntryModal.tsx:527-566; agri-saas/docs/offline-outbox-durability.md",
+      "worksOnAndroidChromeToday": "Yes - IndexedDB + Blob storage work on Chrome; replay while open via online/visibilitychange/pageshow listeners (use-offline-sync.ts:328-331).",
+      "androidNativeImplication": "The native app needs ONE durable outbox (Room/SQLite in app-private files, not cache dir) covering at least the same 8 routes with the identical policy (see lessonsToPort). It cannot see or drain the PWA's IndexedDB queue."
+    },
+    {
+      "capability": "Background replay with the app closed (Background Sync)",
+      "howWebDoesIt": "After a failed first attempt / enqueue, registerOutboxSync() registers the one-off `flush-outbox` tag; SW `sync` handler runs flushOutbox() and THROWS to make the browser reschedule when transient/rate-limited work remains. iOS Safari/Firefox have no Background Sync and rely on page-side flushes.",
+      "evidence": "agri-saas/src/lib/offline/use-offline-sync.ts:78-97, :460, :504; agri-saas/public/sw.js:1029-1249 (flushOutbox, `sync` listener); agri-saas/docs/spikes/2026-08-18-capacitor-spike.md §2.2 (background replay is THE platform-shaped gap on iOS)",
+      "worksOnAndroidChromeToday": "YES on Android Chrome - this is the iOS gap that does not exist on Android. Caveats: registered only at enqueue (nothing re-registers after Chrome gives up retrying); sw.js never reads `event.lastChance`; Chrome bounds one-off sync retries, so after exhaustion items wait until the page opens or something new is queued. Not measured on a device.",
+      "androidNativeImplication": "The single biggest reason native iOS was attractive (background delivery) is ALREADY delivered to Android PWA users. Native Android must not regress it: WorkManager unique work with a CONNECTED network constraint + backoff, enqueued on every enqueue AND on app start/boot, surviving process death. Scope the Android roadmap's 'why native' accordingly."
+    },
+    {
+      "capability": "Replay identity binding (shared devices)",
+      "howWebDoesIt": "Every enqueue stamps queuedByUserId via one attribution() helper; page drain skips foreign items; the SW resolves identity from the SERVER (GET /api/offline/whoami, 5s timeout) with three outcomes user/signed-out/unknown (captive-portal 200-HTML and 426 are 'unknown', not signed-out) and does not run the pass unless identity is verified; foreign items are held and surfaced (`foreignHeld`).",
+      "evidence": "agri-saas/public/sw.js:999-1027 (swResolveWhoami), :1059-1077, :1088-1096; agri-saas/src/lib/offline/whoami.ts; agri-saas/src/app/api/offline/whoami/; agri-saas/docs/offline-outbox-durability.md (attribution section, #761/#786/#932/#956/#1005)",
+      "worksOnAndroidChromeToday": "Yes.",
+      "androidNativeImplication": "Native background worker must verify who is signed in (token owner) before replaying, hold other users' items, and never send under whoever happens to hold the current token."
+    },
+    {
+      "capability": "Storage durability and loss detection",
+      "howWebDoesIt": "navigator.storage.persist() requested at FIRST ENQUEUE (not first paint), verdict cached under `agri.offline.durability.v1` and shown on /t/<slug>/diagnostics/offline; localStorage manifest of queued ids + sticky lost-work record (clears only on operator acknowledgement); delivery receipts in IndexedDB so drains are not mistaken for eviction; UNREADABLE state distinct from empty (#936).",
+      "evidence": "agri-saas/src/lib/offline/durability.ts (requestPersistence :139-195, reconcileManifest :257, backgroundSyncPossible :265); agri-saas/src/lib/offline/outbox-state.ts:218-302; agri-saas/src/lib/offline/delivery-receipts.ts; agri-saas/src/app/t/[tenantSlug]/(app)/diagnostics/offline/page.tsx; agri-saas/docs/runbooks/offline-device-probes.md",
+      "worksOnAndroidChromeToday": "Partly. persist() exists on Chrome (granted silently by heuristics, never prompts) but the Android verdict has NEVER been measured (iPhone only: Safari refuses, Home Screen grants). The cross-session 'queue vanished while closed' detector is DISABLED on Android: outbox-state.ts:257 passes backgroundSyncPossible() and reconcileManifest returns [] when it is true - a leftover from before receipts existed. installingWouldPersist() is iOS-only, so Android users are never told installing may help.",
+      "androidNativeImplication": "Native app-private storage is not evicted by the OS, so persist() has no analogue - but the HONESTY rules port: never show 'everything is on the server' on an empty read you could not verify, keep a sticky loss record, and exclude the outbox from Android Auto Backup / device transfer so a restored queue does not replay on another phone."
+    },
+    {
+      "capability": "Client data retention sweep and sign-out purge",
+      "howWebDoesIt": "ClientDataRetentionSweep runs once per launch (24h default): ages field snapshots, persistent SWR buckets and deletes SW buckets fielddata/pages/rsc wholesale - DEFERRED while navigator.onLine===false (otherwise offline cold launch worked once per online session). NEVER touches the outbox, manifest, lost-work record or durability verdict. signOutAndPurge runs the sweep at maxAgeMs:0 BEFORE next-auth signOut (2s budget). Basemap and static caches are not swept.",
+      "evidence": "agri-saas/src/lib/offline/client-data-retention.ts:1-70 (NEVER_SWEPT), :317-332 (offline deferral); agri-saas/src/lib/auth/sign-out.ts; agri-saas/src/app/layout.tsx:362",
+      "worksOnAndroidChromeToday": "Yes.",
+      "androidNativeImplication": "Port as-is: bounded cache age, purge caches on sign-out, never the outbox, never purge while offline. Note sign-out does NOT unsubscribe push on web (trap) - native must unregister its FCM token on sign-out."
+    },
+    {
+      "capability": "Offline basemap pack (maps without signal)",
+      "howWebDoesIt": "User-initiated 'Download offline map' (DownloadBasemapButton) fetches the bbox tiles of ONE location from a same-origin proxy /api/t/{slug}/locations/{id}/basemap/{z}/{x}/{y} (MapLibre demotiles, Natural Earth, z0-6, max 256 tiles) into BASEMAP_CACHE (24 MB LRU, cache-first). Parcel outlines come from same-origin MVT tiles in DATA_CACHE. MapTiler satellite is deliberately NOT cached (licence unclear) - offline map = coarse backdrop + own parcels. X-Basemap-Source header distinguishes fixture/upstream and an upstream-down 204 from an empty tile (#780). MapLibre worker .mjs is in the static cache.",
+      "evidence": "agri-saas/src/lib/offline/basemap-pack.ts:1-56; agri-saas/src/components/ui/map/DownloadBasemapButton.tsx; agri-saas/public/sw.js:575-690; agri-saas/src/app/api/t/[tenantSlug]/locations/[id]/basemap/[z]/[x]/[y]/route.ts; agri-saas/src/components/ui/map/MapCanvas.tsx (offlineBasemapTileUrl)",
+      "worksOnAndroidChromeToday": "Yes (Cache Storage + same-origin proxy).",
+      "androidNativeImplication": "Native map (MapLibre Android) can reuse the same-origin basemap and MVT tile routes; do NOT bulk-cache MapTiler imagery without a licence decision; count only real tiles as 'ready' (an outage of 204s must not read as 'Offline map ready')."
+    },
+    {
+      "capability": "Web Push notifications",
+      "howWebDoesIt": "PushOptIn (only mounted inside OfflineFieldPanel on /t/<slug>/field/<taskId>) requests Notification permission on tap, pushManager.subscribe with the VAPID public key passed as a server PROP (P7.4 #1993), POSTs {endpoint, keys{p256dh,auth}} to the TENANT route /api/t/{slug}/push-subscriptions. Server: push-send / person-push-send jobs -> resolveDelivery (quiet hours 22:00-06:00 Europe/Sofia, preference, device counts) -> sendWebPushToUser/sendWebPushToPerson -> SSRF gate (checkPushEndpoint + assertPublicAddress) -> web-push sendNotification (10s timeout) -> prune on 404/410. SW `push` shows {title, body, tag, data.url} with icon/badge /icon.svg; notificationclick navigates/focuses an existing window or openWindow.",
+      "evidence": "agri-saas/src/components/pwa/PushOptIn.tsx; agri-saas/src/components/offline/OfflineFieldPanel.tsx:300; agri-saas/src/app/t/[tenantSlug]/(app)/field/[taskId]/page.tsx:44; agri-saas/src/app/api/t/[tenantSlug]/push-subscriptions/route.ts; agri-saas/src/app-layer/schemas/push.schemas.ts; agri-saas/src/lib/notifications/web-push.ts; agri-saas/src/app-layer/jobs/push-send.ts; agri-saas/src/app-layer/jobs/person-push-send.ts; agri-saas/src/app-layer/notifications/resolve-delivery.ts; agri-saas/public/sw.js:1275-1307; agri-saas/src/env.ts:781-790, 826-836",
+      "worksOnAndroidChromeToday": "Technically yes (Chrome Android Web Push rides FCM; fcm.googleapis.com is explicitly allowed since #696) but operationally NO as last measured: 2026-10-20 neither VAPID var was set in the container and zero platform='WEB' rows had ever been created; PushOptIn renders nothing when the key is null. Current production state not re-measured here.",
+      "androidNativeImplication": "There is no Android push population to migrate unless VAPID has since been enabled. Native needs a new FCM transport (see pushToday); quiet hours, preference and collapse are already server-side and must not be reimplemented on the phone."
+    },
+    {
+      "capability": "Camera / photo capture and upload",
+      "howWebDoesIt": "Hidden <input type=file accept=image/* capture=environment> (rear camera) plus a normal picker; client downscale via createImageBitmap(imageOrientation:'from-image') + canvas to JPEG max edge 2000px q0.85 (fails open); queued photos stored as native Blobs in IndexedDB (8 MiB cap) and replayed as multipart with Idempotency-Key; server re-encodes and strips EXIF/GPS on every upload (sharp, owner ruling 2026-10-16). Permissions-Policy camera=() (no getUserMedia).",
+      "evidence": "agri-saas/src/app/t/[tenantSlug]/(app)/journal/[id]/JournalPhotosTab.tsx:236-283; agri-saas/src/lib/image/downscale-photo.ts:29-30; agri-saas/src/lib/offline/outbox.ts:247; agri-saas/src/lib/images/strip-metadata.ts; agri-saas/src/lib/upload/ingest.ts; agri-saas/src/lib/security/headers.ts:45-50",
+      "worksOnAndroidChromeToday": "Yes - capture=environment opens the camera app on Android Chrome.",
+      "androidNativeImplication": "Native CameraX/ActivityResult capture should downscale to the same 2000px/0.85 envelope before queueing (stay under the 8 MiB queue cap), send multipart with an Idempotency-Key minted at capture time. EXIF stripping is guaranteed server-side, so it is not a client obligation (but cheaper to drop GPS locally too)."
+    },
+    {
+      "capability": "Geolocation",
+      "howWebDoesIt": "One-shot getCurrentPosition 'locate me' and a live-tracking toggle with watchPosition(enableHighAccuracy, 10s timeout, 5s maxAge) drawing a breadcrumb trail; cleared on stop/unmount; Permissions-Policy geolocation=(self). Foreground only - no background location anywhere in the web app.",
+      "evidence": "agri-saas/src/components/ui/map/MapCanvas.tsx:170-173, :653-706; agri-saas/src/lib/geo/one-shot-position.ts; agri-saas/src/lib/security/headers.ts:45-50",
+      "worksOnAndroidChromeToday": "Yes, foreground only; tracking stops when the screen locks or the WebAPK is backgrounded.",
+      "androidNativeImplication": "Mirror as foreground-only (FusedLocationProvider while the map is visible). Background tracking would need a foreground service + Play background-location review - not a parity item."
+    },
+    {
+      "capability": "Haptics",
+      "howWebDoesIt": "navigator.vibrate patterns on enqueue/tap, no-op where absent.",
+      "evidence": "agri-saas/src/lib/haptics.ts:5-38; agri-saas/src/lib/offline/use-offline-sync.ts:457, :503",
+      "worksOnAndroidChromeToday": "Yes (Vibration API exists on Android Chrome; absent on iOS Safari).",
+      "androidNativeImplication": "Android PWA users already feel haptic feedback on queueing - keep equivalent HapticFeedback in native so it is not a perceived regression."
+    },
+    {
+      "capability": "Live in-app updates (SSE)",
+      "howWebDoesIt": "notifications bell and realtime hooks use EventSource against /api/notifications/stream and /api/me/stream (person channel for DMs/channel activity).",
+      "evidence": "agri-saas/src/components/layout/notifications-bell.tsx; agri-saas/src/lib/realtime/use-realtime.ts; agri-saas/src/app/api/me/stream/route.ts",
+      "worksOnAndroidChromeToday": "Yes while the page is foregrounded; dropped when backgrounded.",
+      "androidNativeImplication": "Native can consume the same SSE endpoints in the foreground; push covers background."
+    },
+    {
+      "capability": "Deep links / app links",
+      "howWebDoesIt": "Only Apple's /.well-known/apple-app-site-association is served (claims /m/* and /f/* for 9423GKWL67.bg.agrent.app), with an EXACT entry in PUBLIC_PATH_EXACT because the middleware otherwise 307s unknown paths to /login (#1763). No /.well-known/assetlinks.json exists. The installed WebAPK's scope is '/', so Android routes app.agrent.bg links to the PWA when installed.",
+      "evidence": "agri-saas/src/app/.well-known/apple-app-site-association/route.ts; agri-saas/src/lib/ios/app-site-association.ts:27-120; agri-saas/src/lib/auth/guard.ts:396-412; agri-saas/public/manifest.webmanifest (scope '/')",
+      "worksOnAndroidChromeToday": "Links open in Chrome or in the installed PWA; there is no native target.",
+      "androidNativeImplication": "Android App Links need a NEW server route /.well-known/assetlinks.json (application/json, PUBLIC_PATH_EXACT entry, package id + release/upload SHA-256 fingerprints) and should claim exactly what the AASA claims, only for screens that exist."
+    },
+    {
+      "capability": "Platform / user-agent detection",
+      "howWebDoesIt": "InstallPrompt branches on beforeinstallprompt (Android) vs isIos() UA sniff; module-metrics counts /Mobi|Android|.../ as mobile; usage-counter already knows platform 'android' for X-Agrent-Client telemetry. The web itself sends NO X-Agrent-Client / x-agrent-client-version header; the outbox nevertheless handles a 426 by stopping the pass without parking.",
+      "evidence": "agri-saas/src/components/pwa/InstallPrompt.tsx:7-8; agri-saas/src/lib/pwa/display-mode.ts:28-44; agri-saas/src/lib/observability/module-metrics.ts:34; agri-saas/src/lib/observability/usage-counter.ts:70; agri-saas/src/middleware.ts:307; agri-saas/public/sw.js:1171-1186",
+      "worksOnAndroidChromeToday": "Yes.",
+      "androidNativeImplication": "Native Android stamps `X-Agrent-Client: android/<major>.<minor>` (already a known platform server-side) and the contract header; its outbox must treat 426 like the web: retain untouched, stop, not a park."
+    }
+  ],
+  "pushToday": "HOW IT WOULD REACH AN ANDROID USER: only as Web Push to Chrome. Path: operator opens a field task (/t/<slug>/field/<taskId>, the ONLY page mounting PushOptIn via OfflineFieldPanel.tsx:300) -> taps 'enable alerts' -> Notification.requestPermission -> pushManager.subscribe({userVisibleOnly, applicationServerKey: VAPID public key passed as a server prop}) -> Chrome returns an FCM-hosted Web Push endpoint (https://fcm.googleapis.com/...) + p256dh/auth -> POST /api/t/{slug}/push-subscriptions (PushSubscriptionSchema: httpsUrl + checkPushEndpoint; route 503s 'push_not_configured' when VAPID is absent) -> row PushSubscription{platform=WEB, endpoint, p256dh, auth, tenantId, userId, userAgent}. Sends: task assignment etc. enqueue `push-send` (one job per recipient, dedicated push queue) which counts devices {web, ios}, asks resolveDelivery (preference, 22:00-06:00 Europe/Sofia quiet hours with a deferred push-summary, cross-transport decision) and calls sendWebPushToUser (tenant-scoped rows) and sendApnsToUser; channel mentions/DMs use person-push-send -> sendWebPushToPerson (all farms, dedupe by endpoint). web-push signs a VAPID JWT and POSTs the aes128gcm-encrypted payload {title, body, url, tag} to the endpoint; FCM wakes Chrome, the SW `push` handler shows it with icon/badge /icon.svg, notificationclick focuses/navigates a window to data.url. 404/410 prunes the row; blocked endpoints are never pruned; there is no pushsubscriptionchange handler. STATE TODAY: measured 2026-10-20 (agri-saas/src/env.ts:826-836, PushOptIn.tsx docblock) neither VAPID variable was set in the production container and ZERO platform='WEB' rows had ever been created; VAPID is not in deploy/env.prod.example. Unless enabled since (not re-measured here), no Android user receives push today. CAN THE SERVER REUSE IT FOR A NATIVE APP? Not the Web Push path: a Web Push subscription belongs to Chrome (Chrome's FCM sender, decrypted and dispatched to the SW), and the `web-push` library speaks RFC 8030/8291/8292 Web Push, not the FCM HTTP v1 API a native app's registration token requires. Reusable pieces: the job split (push-send / person-push-send), resolveDelivery (quiet hours, preferences, deferral), the person-scoped fan-out and dedupe pattern, TransportOutcome/retry semantics, the per-device prune, and the registration route + union-schema pattern used for APNs. What a native FCM transport needs server-side: (1) PushPlatform enum gains ANDROID (enum today: WEB, IOS - prisma/schema/automation.prisma:56-59); (2) a token column/shape - FCM registration tokens are long base64url-ish strings with ':' and are NOT hex, so ApnsRegistrationSchema's /^[0-9a-f]{64,200}$/i cannot accept them and reusing `deviceToken` needs a new CHECK (the existing PushSubscription_web_shape/_ios_shape checks are written `platform <> 'X' OR ...`, so an ANDROID row would pass both VACUOUSLY) plus a partial unique identity index like PushSubscription_ios_identity; (3) RecipientDevices {web, ios} and DeliveryDecision {webPush, apns} gain android (resolve-delivery.ts, push-send.ts countOf typed 'WEB'|'IOS', person-delivery.ts:110-127); (4) a new src/lib/notifications/fcm.ts sending to https://fcm.googleapis.com/v1/projects/<id>/messages:send with an OAuth2 token from a Google service account (new secret envs, opt-in no-op when unset like VAPID/APNs), mapping UNREGISTERED/404 to prune and 429/5xx to retryable; (5) payload: data/notification message carrying title, body, link, collapse key (as android collapse_key / notification tag). Web-only fields: endpoint, p256dh, auth. APNs-only: deviceToken (hex), apnsEnvironment. FCM has no sandbox/production split, so no apnsEnvironment analogue is needed. The sibling server-readiness inventory owns the detailed server change list.",
+  "offlineToday": "What an Android Chrome PWA user can rely on today: (1) the app opens offline from a launcher icon (shell fallback for /tenants and /, cached documents/RSC payloads for routes visited online, honest 'not saved for offline' otherwise); (2) last-viewed field data (location, parcels, parcel tiles, field operation, task detail, farm-task list) and allowlisted SWR lists render offline; (3) the downloaded basemap pack (coarse demotiles z0-6) + parcel outlines render offline; (4) eight write routes queue durably in IndexedDB and drain (a) while open on online/visibilitychange/pageshow and (b) with the app CLOSED via Background Sync - which iOS cannot do. Completion semantics: a 2xx removes an item only when its completeness verdict holds - POST /journal/treatments carries completeWhen {field:'parcelCount', equals:<parcels sent>} and a short 201 is RETAINED for a deduped re-send (unevaluable body = not finished); photos and all other writes treat 2xx as done. Failures park rather than delete: refused (terminal 4xx, per-item discard in UnsyncedWorkBanner), exhausted (8 transient attempts), auth (401/403, stops the pass, auto-unblocked when the same verified user signs in), conflict (409 with If-Match, keep-mine/take-server); 429 retains without spending an attempt and honours Retry-After; 426 stops the pass without parking; a network throw spends no attempt. Every send carries Idempotency-Key = the outbox id minted before the first attempt. Items are bound to the queuing operator and the SW refuses to drain unless /api/offline/whoami verifies identity. Eviction risk: IndexedDB/Cache Storage are best-effort; persist() is requested at the first enqueue, Chrome answers by heuristic without a prompt - and the Android verdict has never been measured (agri-saas/docs/runbooks/offline-device-probes.md is iPhone-only). Two Android-specific weaknesses: the cross-session 'queue vanished while closed' detector is switched OFF wherever Background Sync exists (agri-saas/src/lib/offline/outbox-state.ts:257 -> durability.ts reconcileManifest returns []), so an eviction while the app is closed is unreported on Android (in-session eviction is still caught); and Background Sync is only registered at enqueue while the SW never inspects lastChance, so once Chrome stops retrying, remaining items wait for the next page open or enqueue. Session dependency: replay uses the cookie session, which has an ABSOLUTE 14-day lifetime on web (agri-saas/src/lib/auth/session-lifetime.ts:37) - an operator offline/away longer than that has queued work auth-parked until they sign in again (native bearer sessions slide as an idle window, which is a genuine native improvement). Retention: cached farm data is aged out after 24h (deferred while offline) and purged at sign-out; the outbox is never swept.",
+  "lessonsToPort": [
+    {
+      "lesson": "One queue truth with one shared flush lock",
+      "evidence": "agri-saas/src/lib/offline/outbox-state.ts (runExclusiveFlush); CLAUDE.md 'Offline outbox durability'; five surfaces mount useOfflineSync",
+      "androidRule": "Exactly one outbox repository + one drain (a single WorkManager unique-work name, ExistingWorkPolicy.KEEP/APPEND) used by both foreground and background; no per-screen counters or flush loops."
+    },
+    {
+      "lesson": "Never claim 'synced' without evidence: pending>0 / pending===0 / lost!==null / unreadable are distinct states; blocked is a strict SUBSET of pending",
+      "evidence": "agri-saas/docs/offline-outbox-durability.md:30-55; outbox-state.ts:220-287 (#936 unreadable, #763 blocked subset)",
+      "androidRule": "UI must show 'N waiting, of which M cannot move'; show 'everything is on the server' only after a successful read of an empty queue; a DB open/read failure is 'unknown', never zero."
+    },
+    {
+      "lesson": "A poison item is PARKED, never deleted; the only removal is a verified completion",
+      "evidence": "agri-saas/src/lib/offline/sync.ts:1-40; agri-saas/public/sw.js:1157-1240 (#923)",
+      "androidRule": "Statuses refused/exhausted/auth/conflict are terminal-until-acted-on rows, never DELETEs; only an operator 'discard' or a verified 2xx removes a row; refused items are surfaced with a per-item discard."
+    },
+    {
+      "lesson": "A 2xx is not always delivery: POST /journal/treatments is resumable; completeWhen {field:'parcelCount', equals:N}; unevaluable response = NOT finished",
+      "evidence": "agri-saas/src/lib/offline/outbox.ts:152-209; TreatmentEntryModal.tsx:540-566; sw.js swResponseSatisfiesExpectation (#1870); agrent-ios PARITY.md:868-964 (iOS already resends until complete, agrent-ios #325)",
+      "androidRule": "Persist the expectation as DATA on the queued row (not a lambda); a 201 with parcelCount < sent keeps the row and re-sends under the same Idempotency-Key; count the attempt; park as exhausted at 8 rather than drop."
+    },
+    {
+      "lesson": "Idempotency key is minted BEFORE the first attempt and shared by every replay; ids are branded so a derived id can never be used",
+      "evidence": "agri-saas/src/lib/offline/outbox.ts:300-340 (OutboxId, outboxHeaders, #924: double-writes on all three CREATE routes)",
+      "androidRule": "Generate a UUID at user action time, write it into the row, and send it as Idempotency-Key on the online-first attempt AND every replay; never key a queued row by a server entity id (upsert would overwrite queued work)."
+    },
+    {
+      "lesson": "Receipt BEFORE removal, so a drain is distinguishable from an eviction",
+      "evidence": "agri-saas/src/lib/offline/delivery-receipts.ts; sw.js:934-946, :1150-1153; offline-outbox-durability.md:165-200",
+      "androidRule": "Native removal is a single transaction, but keep a delivered-ids table (TTL ~7 days) if any reconciliation/loss signal is built; never make a receipt write able to fail the delivery."
+    },
+    {
+      "lesson": "Queued work is bound to the operator who queued it (attribution on EVERY enqueue path); foreign items are held visibly, never sent or dropped",
+      "evidence": "agri-saas/src/lib/offline/outbox.ts attribution(); offline-outbox-durability.md (#761, #786 photo path drift)",
+      "androidRule": "Stamp queuedByUserId on every enqueue path (mutation AND photo, one helper); background replay skips rows not owned by the currently authenticated user and reports them."
+    },
+    {
+      "lesson": "Background replay verifies identity from the server with THREE outcomes; unknown != signed-out",
+      "evidence": "agri-saas/public/sw.js:980-1077 (swResolveWhoami, #932/#956); agri-saas/src/lib/offline/whoami.ts",
+      "androidRule": "Worker calls a whoami-equivalent (or uses the bearer subject only after a successful authenticated round-trip) before draining; captive-portal HTML/502/426 = unknown -> reschedule; definite signed-out -> stop without burning retries."
+    },
+    {
+      "lesson": "401/403 refuse the SESSION, not the work: park as auth, stop the pass, unblock automatically when the same verified user signs back in",
+      "evidence": "agri-saas/src/lib/offline/sync.ts:186-226 (unblockAuthParks); sw.js:1212-1217",
+      "androidRule": "On 401 after a failed refresh: mark rows auth-blocked, stop; on next successful sign-in of the SAME user, clear those flags (re-reading the row first) and kick the drain."
+    },
+    {
+      "lesson": "429 is environmental: retain everything, spend no attempt, stop the burst, honour Retry-After",
+      "evidence": "agri-saas/src/lib/offline/sync.ts:22-34; sw.js:1187-1194",
+      "androidRule": "WorkManager result = retry with initial delay >= Retry-After; never increment attempts on 429."
+    },
+    {
+      "lesson": "426 means the BUILD is too old: retain untouched, stop the pass, no park",
+      "evidence": "agri-saas/public/sw.js:1171-1186; agrent-ios OutboxStore.isClientTooOld (PARITY.md:764)",
+      "androidRule": "On 426 keep every row as-is, stop draining, show the update prompt; resume after the Play update."
+    },
+    {
+      "lesson": "Network failure (status 0) spends no attempt; only 5xx/408 count; park exhausted at 8",
+      "evidence": "agri-saas/public/sw.js:964-967, :1195-1222; sync.ts MAX_ATTEMPTS=8",
+      "androidRule": "Distinguish IOException/no-route (no attempt) from server 5xx/408 (attempt++); same MAX_ATTEMPTS=8 for parity."
+    },
+    {
+      "lesson": "409 conflicts park with the server state for keep-mine / take-server; guard against resurrection (store.update is an upsert)",
+      "evidence": "agri-saas/public/sw.js:1159-1170, :927-932 (parkIfStillQueued); use-offline-sync.ts readCurrentVersion (nested error.details.currentVersion)",
+      "androidRule": "Updates to a queued row must be conditional on the row still existing (UPDATE ... WHERE id=?); keep-mine re-sends with the server's currentVersion from error.details."
+    },
+    {
+      "lesson": "Supersede (replace a queued write) only for absolute-state writes of one EXISTING row, never creates",
+      "evidence": "agri-saas/src/lib/offline/outbox.ts:120-150 (SupersedeTarget field-op-line:/journal-entry:)",
+      "androidRule": "Allow coalescing only for field-op line marks and journal-entry edits; never coalesce POST creates."
+    },
+    {
+      "lesson": "Not every write belongs in the outbox (insurance quote request is online-only by ruling)",
+      "evidence": "agri-saas/docs/offline-outbox-durability.md:22-28 (#1120)",
+      "androidRule": "Mirror the web's list of outbox-bound routes exactly; online-only actions disable Send offline and say so."
+    },
+    {
+      "lesson": "Request durability at the first enqueue and record the verdict; be honest either way",
+      "evidence": "agri-saas/src/lib/offline/durability.ts:139-195; diagnostics/offline page",
+      "androidRule": "Keep the outbox in app-private files (not cacheDir), exclude it and the token store from Auto Backup / device-to-device transfer (dataExtractionRules), and expose a diagnostics screen with queue state and app version."
+    },
+    {
+      "lesson": "Sweep caches, NEVER the outbox; defer cache sweeps while offline; sign-out purges caches before calling the server",
+      "evidence": "agri-saas/src/lib/offline/client-data-retention.ts:22-70, :317-332; agri-saas/src/lib/auth/sign-out.ts",
+      "androidRule": "Retention job ages cached farm data (24h) and skips while offline; sign-out wipes caches locally first (even if the network call fails) and leaves queued work intact and owner-bound."
+    },
+    {
+      "lesson": "Disk caching is an ALLOWLIST, namespaced by user AND farm; personal data about third parties never reaches disk",
+      "evidence": "agri-saas/src/lib/swr/persistent-cache.ts:147-212; CLAUDE.md 'Persistent SWR cache' (ParcelLease.lessorName/lessorEik)",
+      "androidRule": "Only cache the same endpoints the web persists; key cache by (userId, tenantId); never cache /leases or /reports/rent-roll, messaging or admin data."
+    },
+    {
+      "lesson": "Cold offline launch must work repeatedly, and a missing screen must say so rather than show a different one",
+      "evidence": "agri-saas/public/sw.js:783-857 (start_url opaque redirect #851; wrong-screen fallback reported 2026-09-10); client-data-retention.ts offline deferral",
+      "androidRule": "Native start destination must render from local data with no network; an uncached detail shows an explicit 'not saved for offline' state."
+    },
+    {
+      "lesson": "Never hot-swap code under an operator mid-queue",
+      "evidence": "agri-saas/public/sw.js:382-390 (no skipWaiting), :1255-1264",
+      "androidRule": "Use Play in-app updates in FLEXIBLE mode; never force IMMEDIATE while the outbox has rows (except when the server answers 426)."
+    },
+    {
+      "lesson": "Photo uploads: downscale before queueing, cap queued bytes, idempotent multipart replay",
+      "evidence": "agri-saas/src/lib/image/downscale-photo.ts:29-30; outbox.ts:247 (8 MiB); sw.js:1104-1118",
+      "androidRule": "Downscale to 2000px long edge JPEG q~0.85, reject >8 MiB at enqueue, store the file in app-private storage referenced by the row, replay multipart with the same Idempotency-Key."
+    },
+    {
+      "lesson": "Offline map pack: bounded, user-initiated, licensed source only; an upstream outage must not read as a cached tile",
+      "evidence": "agri-saas/src/lib/offline/basemap-pack.ts:12-56; CLAUDE.md map hermeticity (#780 X-Basemap-Source 204 distinction)",
+      "androidRule": "Use the same-origin basemap route; cap tiles per location; treat 204-with-unreachable-upstream as a failure; do not bulk-download MapTiler without a licence ruling."
+    },
+    {
+      "lesson": "Push delivery decisions are server-side; the client does not implement quiet hours or dedupe",
+      "evidence": "agri-saas/src/app-layer/notifications/resolve-delivery.ts:1-60 (quiet hours 22:00-06:00 Europe/Sofia, owner 2026-10-21)",
+      "androidRule": "Native shows what arrives; no local quiet-hours logic; use the server's collapse key as the notification tag so a newer push replaces an older one."
+    },
+    {
+      "lesson": "A push registration that silently stops working is permanent silent loss",
+      "evidence": "agri-saas/src/lib/notifications/web-push.ts:1-20 (no pushsubscriptionchange handler, static 'alerts on' span, blocked rows never pruned)",
+      "androidRule": "Re-register on every FirebaseMessagingService.onNewToken, on each app start (idempotent upsert), for EVERY farm membership (and on farm join/switch), and DELETE the registration on sign-out."
+    },
+    {
+      "lesson": "Push payloads never carry third-party personal text",
+      "evidence": "agri-saas/docs/implementation-notes/2026-11-13-person-scoped-push.md:95-105 (DM push names nobody; channel push names the channel)",
+      "androidRule": "Native renders server-composed title/body only; never enrich a DM notification with sender names fetched locally."
+    }
+  ],
+  "coexistence": "ACCOUNT/SESSION: same account, separate sessions. The PWA uses the NextAuth cookie (14-day absolute); the native app will use the bearer token pair from /api/auth/native/* bound to its own UserSession row, so 'Моите устройства' (/api/account/sessions) lists both and either can be revoked alone. Because native sign-in runs in a Chrome Custom Tab that shares Chrome's cookie jar, signing into the native app can create/reuse the PWA's web session and signing out of native does not sign the PWA out (the sign-in page already suppresses the install banner, ServiceWorkerRegistrar showInstallPrompt=false on auth surfaces, #2099). PUSH: if VAPID is ever enabled and an Android user has opted in on the PWA, installing the native app with FCM gives the SAME phone two deliveries per event - resolveDelivery fans out to every transport the person holds (it dedupes one decision per event, not per physical device). There is no server-side way to know a WEB endpoint and an FCM token are the same handset. Cheapest fix is on the web: list the Play app in manifest related_applications, have the Android app publish an asset statement for app.agrent.bg, then the PWA can call navigator.getInstalledRelatedApps() and unsubscribe + DELETE its web subscription when the native app is present. Today (VAPID unset, zero WEB rows) the problem is latent - enabling web push before native ships creates the population that will double-buzz. OUTBOXES: two independent queues can exist on one phone (PWA IndexedDB in Chrome's origin storage; native Room DB). Neither can see the other. Healthy PWA items will still drain via Background Sync with the PWA closed, but anything PARKED (conflict, refused, auth, exhausted, foreign) waits until the PWA is opened - invisible from the native app. Idempotency keys are per-item UUIDs so there is no cross-client duplicate risk, only stranded work. Mitigation: the PWA (when it detects the native app via getInstalledRelatedApps, or always on Android) shows 'N items still waiting in the web app - open it to send them' and refuses to look 'clean' while parked rows exist; native onboarding copy tells PWA users to open the web app once before uninstalling it. Whether uninstalling a WebAPK clears Chrome's origin storage is unverified - treat uninstall as potentially destroying queued work. INSTALL PROMPT / STORE: today Chrome offers the PWA install on Android and InstallPrompt amplifies it. Once a Play listing exists the manifest should declare related_applications [{platform:'play', id:<package>, url:<Play URL>}]; with prefer_related_applications:true Chrome stops offering the PWA install and beforeinstallprompt's prompt() leads to the Play Store instead - flip that only when the native app covers the field loop (all 8 outbox routes, offline field panel, offline map), otherwise Android users are pushed onto a weaker client. Keep prefer_related_applications false until then (detection works without it). The manifest has no `id`; any edit must add id '/tenants' (the current implied identity) to avoid forking existing installs. LINKS: the WebAPK claims the whole scope '/', so emailed invites/password-reset links can open in the installed PWA; when the native app adds verified App Links (needs a new /.well-known/assetlinks.json route, exempted in PUBLIC_PATH_EXACT exactly like the AASA), Android chooses per-path between verified app, WebAPK and Chrome - claim only /m/* and /f/* (mirroring the AASA) so web-only flows keep opening in the browser/PWA. OFFLINE MAP/DATA caches are per-client and need no migration; the PWA's 24h retention sweep will age its copy out naturally once the user stops opening it.",
+  "traps": [
+    {
+      "trap": "Web push has never worked in production: VAPID unset in the container and zero platform='WEB' rows (measured 2026-10-20); VAPID absent from deploy/env.prod.example",
+      "evidence": "agri-saas/src/env.ts:826-836; agri-saas/src/components/pwa/PushOptIn.tsx docblock; agri-saas/src/app/api/t/[tenantSlug]/push-subscriptions/route.ts (503 push_not_configured)",
+      "androidImplication": "Do not plan a 'migrate PWA push users' phase without re-measuring; and do not assume Android users are used to push. Re-measure with the names-only printenv probe before deciding."
+    },
+    {
+      "trap": "PushOptIn is mounted on exactly one page (the field-execute panel)",
+      "evidence": "agri-saas/src/components/offline/OfflineFieldPanel.tsx:300; agri-saas/src/app/t/[tenantSlug]/(app)/field/[taskId]/page.tsx:44",
+      "androidImplication": "Even with VAPID on, few PWA users would find opt-in; native should ask for POST_NOTIFICATIONS (Android 13+) at a meaningful moment, not mirror the web's placement."
+    },
+    {
+      "trap": "PushOptIn shows 'alerts on' for the BROWSER subscription while server rows are PER TENANT - a second farm never gets a row",
+      "evidence": "agri-saas/src/components/pwa/PushOptIn.tsx:82-87 (getSubscription -> 'subscribed', no button) vs :108 (tenant-scoped POST); prisma/schema/automation.prisma @@unique([tenantId,userId,endpoint])",
+      "androidImplication": "Native must register its token under every membership (or a person-scoped registration if the server adds one) and re-register on farm join/switch; tenant-scoped pushes from other farms are otherwise silently lost."
+    },
+    {
+      "trap": "Sign-out does not unsubscribe push and sw.js has no pushsubscriptionchange handler",
+      "evidence": "agri-saas/src/lib/auth/sign-out.ts (sweep only); grep: no unsubscribe/pushsubscriptionchange in src/ or public/sw.js",
+      "androidImplication": "On a shared phone the previous operator's notifications keep arriving. Native: DELETE /push-subscriptions for each farm on sign-out (before dropping the token) and handle onNewToken."
+    },
+    {
+      "trap": "The cross-session eviction detector is disabled on Android (Background Sync present) although receipts now make it safe",
+      "evidence": "agri-saas/src/lib/offline/outbox-state.ts:254-258; agri-saas/src/lib/offline/durability.ts:236-265; docs/runbooks/offline-device-probes.md:155-159",
+      "androidImplication": "Android PWA users can lose queued work while the app is closed with no banner. A web-side fix (pass false now that receipts exist) is out of scope for the Android app but worth an agri-saas issue; native must not copy the 'assume the background drained it' shortcut."
+    },
+    {
+      "trap": "Background Sync is registered only at enqueue and the SW never reads event.lastChance; Chrome caps one-off sync retries",
+      "evidence": "agri-saas/src/lib/offline/use-offline-sync.ts:460, :504; no 'lastChance' in agri-saas/public/sw.js",
+      "androidImplication": "After Chrome gives up, queued PWA work waits for the next app open. Native WorkManager must re-enqueue on app start, boot (RECEIVE_BOOT_COMPLETED) and token refresh, not only at enqueue."
+    },
+    {
+      "trap": "FCM registration tokens fit neither existing shape: not hex (ApnsRegistrationSchema regex), and the CHECK constraints are vacuous for a new platform value",
+      "evidence": "agri-saas/src/app-layer/schemas/push.schemas.ts (/^[0-9a-f]{64,200}$/i); prisma/migrations/20261014060000_push_subscription_platform/migration.sql:56-86; prisma/schema/automation.prisma:56-59 (enum WEB, IOS)",
+      "androidImplication": "Server work is a prerequisite for native push: new enum value, schema member, android shape CHECK, partial unique identity index, device counts in resolveDelivery/push-send/person-delivery."
+    },
+    {
+      "trap": "Web Push via FCM is not FCM: the existing sender cannot reach a native app",
+      "evidence": "agri-saas/src/lib/notifications/web-push.ts (web-push lib, VAPID); agri-saas/src/env.ts:781-810 (only VAPID and APNS_* envs; no Firebase/FCM credentials anywhere in src/)",
+      "androidImplication": "Budget a new fcm.ts transport with a Google service-account credential (a secret on the VM) and FCM project setup; the native app also needs google-services config and Play services on device."
+    },
+    {
+      "trap": "fcm.googleapis.com was once classified as a PRIVATE address by the SSRF guard (#696)",
+      "evidence": "agri-saas/src/app-layer/automation/webhook-safety.ts:14-30",
+      "androidImplication": "Any new FCM v1 sender should target a fixed server-side host (not a client-supplied URL), so it does not need the endpoint gate - but tests should pin that the host check does not regress for fcm.googleapis.com."
+    },
+    {
+      "trap": "No /.well-known/assetlinks.json; the middleware 307s unknown paths to /login, which is exactly how the AASA failed for days (#1763)",
+      "evidence": "agri-saas/src/app/.well-known/apple-app-site-association/route.ts docblock; agri-saas/src/lib/auth/guard.ts:396-412 (EXACT entry for the AASA only)",
+      "androidImplication": "App Links autoVerify, getInstalledRelatedApps and credential sharing all fail silently until a route + PUBLIC_PATH_EXACT entry ship server-side, with the RELEASE signing (Play App Signing) fingerprint, not just the upload key."
+    },
+    {
+      "trap": "Manifest has no `id`; Chrome's install identity is start_url '/tenants'",
+      "evidence": "agri-saas/public/manifest.webmanifest",
+      "androidImplication": "Any manifest edit for coexistence (related_applications etc.) must not change start_url without pinning id '/tenants', or every installed WebAPK duplicates."
+    },
+    {
+      "trap": "Same-phone duplicate notifications once both a WEB subscription and a native token exist",
+      "evidence": "agri-saas/src/app-layer/jobs/push-send.ts:155-200 (one attempt per wanted transport); agri-saas/src/app-layer/notifications/resolve-delivery.ts (dedupe is per event per person, fan-out per transport)",
+      "androidImplication": "Needs an explicit dedupe design (PWA self-unsubscribe via getInstalledRelatedApps is the cheapest) before or with native push."
+    },
+    {
+      "trap": "Custom Tabs share Chrome's cookie jar with the PWA",
+      "evidence": "agri-saas/src/components/pwa/ServiceWorkerRegistrar.tsx:22-40 (iOS sign-in in ASWebAuthenticationSession landed on web pages; banner suppressed on auth surface)",
+      "androidImplication": "Native sign-in may silently sign the browser/PWA in too, and native sign-out leaves the web session alive; document it, and do not rely on 'signing out of the app signs out the phone'."
+    },
+    {
+      "trap": "Notification icon and badge are /icon.svg",
+      "evidence": "agri-saas/public/sw.js:1283-1289",
+      "androidImplication": "Android expects a monochrome PNG small icon/badge; unverified how Chrome renders an SVG badge. Native must ship a proper monochrome ic_notification and a Bulgarian notification channel."
+    },
+    {
+      "trap": "installingWouldPersist() is iOS-only; Android users are never advised to install, though Chromium's persistence heuristics consider installation and notification permission (unmeasured here)",
+      "evidence": "agri-saas/src/lib/pwa/display-mode.ts:33-44",
+      "androidImplication": "Do not assume Android PWA users have durable storage; the native app's app-private storage is the real durability gain on Android, alongside push."
+    },
+    {
+      "trap": "Web sessions are absolute 14 days; background replay after expiry auth-parks everything",
+      "evidence": "agri-saas/src/lib/auth/session-lifetime.ts:37; CLAUDE.md Epic C.3 (native = sliding idle window)",
+      "androidImplication": "A genuine native improvement - keep the refresh-token slide working in the background worker so long offline spells do not strand the queue."
+    },
+    {
+      "trap": "No real Android device has ever been measured",
+      "evidence": "agri-saas/playwright.config.ts:100 (mobile-android = Pixel 5 emulation in Chromium); docs/runbooks/offline-device-probes.md (iPhone procedures); docs/implementation-notes/2026-10-06-p2-9-hardening.md:18, :221 (Android sunlight test owned elsewhere, not attempted)",
+      "androidImplication": "Every 'works on Android Chrome' statement above is from code reading, not observation. A device probe of the PWA (persist verdict, overnight eviction, closed-app Background Sync, notification rendering) is the baseline the native app must beat."
+    },
+    {
+      "trap": "SW DATA_CACHE stores decrypted Epic-B fields (Task.description/resolution) in plaintext on the phone",
+      "evidence": "agri-saas/public/sw.js:59-70",
+      "androidImplication": "Native caches inherit the same exposure; keep them bounded, purge on sign-out, and consider EncryptedFile/Keystore for cached payloads."
+    },
+    {
+      "trap": "manifest orientation is 'portrait-primary'",
+      "evidence": "agri-saas/public/manifest.webmanifest",
+      "androidImplication": "The installed PWA is portrait-locked (tablets in cab mounts included); decide deliberately rather than copying the lock into native."
+    },
+    {
+      "trap": "Android package id is 'bg.agrent' while iOS is 'bg.agrent.app'",
+      "evidence": "agrent-android/app/build.gradle.kts:9-13; agri-saas/src/lib/ios/app-site-association.ts:27",
+      "androidImplication": "The package id is permanent once on Play and is what related_applications, assetlinks.json and FCM registration bind to - confirm before the first Play upload."
+    },
+    {
+      "trap": "Android Auto Backup can restore app data onto a different phone",
+      "evidence": "general Android behaviour; agri-saas outbox binding rationale in docs/offline-outbox-durability.md (attribution, shared devices)",
+      "androidImplication": "A restored outbox would replay on a new device and a restored token would impersonate; exclude both via dataExtractionRules / fullBackupContent."
+    }
+  ],
+  "openQuestions": [
+    {
+      "question": "Is web push (VAPID) configured in production today, and how many platform='WEB' PushSubscription rows exist?",
+      "why": "The last measurement (2026-10-20) said no keys and zero rows; it decides whether there is any Android push population to migrate or dedupe, and whether enabling VAPID before native ships would create double notifications.",
+      "options": [
+        "Re-measure on the VM with the names-only printenv probe + a COUNT by platform",
+        "Assume still unset",
+        "Enable VAPID now for PWA users"
+      ],
+      "recommended": "Re-measure first; if still unset, keep it unset on Android until the dedupe design exists (or enable with the getInstalledRelatedApps self-unsubscribe shipped alongside)."
+    },
+    {
+      "question": "Should agri-saas's manifest declare related_applications, and when should prefer_related_applications become true?",
+      "why": "It controls whether Chrome keeps offering the PWA install on Android and enables getInstalledRelatedApps-based dedupe of push and outbox warnings.",
+      "options": [
+        "Never declare",
+        "Declare with prefer_related_applications:false as soon as a Play listing exists",
+        "Declare with prefer_related_applications:true at launch"
+      ],
+      "recommended": "Declare with false once the Play listing exists (detection only); flip to true only when native covers all eight outbox routes, the offline field panel and the offline map."
+    },
+    {
+      "question": "Which push transport does native Android use?",
+      "why": "The server has Web Push and APNs only; native needs FCM HTTP v1 (Google service account), and devices without Google Play services (e.g. Huawei) cannot receive FCM.",
+      "options": [
+        "FCM HTTP v1 via a new fcm.ts transport + PushPlatform ANDROID",
+        "Ship native without push initially",
+        "UnifiedPush or another non-GMS fallback in addition to FCM"
+      ],
+      "recommended": "FCM HTTP v1 with a new ANDROID platform; measure the non-GMS share among users before considering a fallback."
+    },
+    {
+      "question": "How are duplicate notifications on one phone (PWA web push + native) prevented?",
+      "why": "resolveDelivery fans out to every transport the person holds; the server cannot tell a WEB endpoint and an FCM token are the same handset.",
+      "options": [
+        "PWA detects the native app via getInstalledRelatedApps and unsubscribes + DELETEs its subscription",
+        "Server-side device pairing",
+        "Accept duplicates"
+      ],
+      "recommended": "PWA self-unsubscribe (needs related_applications + an asset statement in the app); it is a small web change and keeps the server model simple."
+    },
+    {
+      "question": "What happens to work queued in the PWA when a user switches to the native app?",
+      "why": "The two outboxes cannot see each other; parked PWA items (conflict/refused/auth/exhausted/foreign) wait until the PWA is opened, and uninstalling the WebAPK may delete them.",
+      "options": [
+        "Do nothing (Background Sync drains healthy items)",
+        "PWA banner 'N items still waiting here' when the native app is detected",
+        "Native onboarding tells PWA users to open the web app once before uninstalling"
+      ],
+      "recommended": "Both the PWA banner and the onboarding copy; no data migration (no shared storage exists)."
+    },
+    {
+      "question": "Which paths should Android App Links claim?",
+      "why": "The WebAPK claims all of '/'; over-claiming hijacked links on iOS (#1780/#1791), and /f/* was withdrawn and restored on screen availability.",
+      "options": [
+        "Mirror the AASA exactly (/m/*, /f/*) when the native screens exist",
+        "Claim nothing at first",
+        "Claim more paths"
+      ],
+      "recommended": "Mirror the AASA, path by path, only once the native screen exists; ship /.well-known/assetlinks.json with a PUBLIC_PATH_EXACT entry first."
+    },
+    {
+      "question": "Is the Android package id final ('bg.agrent' vs iOS 'bg.agrent.app')?",
+      "why": "Immutable after the first Play upload; related_applications, assetlinks.json and FCM all bind to it.",
+      "options": [
+        "bg.agrent (current skeleton)",
+        "bg.agrent.app (match iOS bundle id)"
+      ],
+      "recommended": "Owner decision before the first Play upload; matching iOS reduces confusion in server config."
+    },
+    {
+      "question": "Should the web fix the Android blind spots it has today (cross-session eviction detector off, Background Sync not re-registered/lastChance ignored)?",
+      "why": "They are agri-saas changes, not Android-app work, but they define the baseline Android users get while the native app is incomplete.",
+      "options": [
+        "File agri-saas issues now",
+        "Leave the PWA as is and move Android users to native"
+      ],
+      "recommended": "File agri-saas issues now (cheap, and PWA users remain the majority until native ships)."
+    },
+    {
+      "question": "Should native Android exceed the web on offline maps (satellite imagery) or background location?",
+      "why": "The web deliberately caches only public-domain demotiles z0-6 (MapTiler licence unclear) and tracks location only in the foreground.",
+      "options": [
+        "Match the web exactly",
+        "Add offline satellite with a licence",
+        "Add background tracking via foreground service"
+      ],
+      "recommended": "Match the web; raise satellite offline as a licensing question to the owner, and keep location foreground-only."
+    },
+    {
+      "question": "Do we run a real-device baseline of the Android PWA before building native?",
+      "why": "Nothing Android-specific has ever been measured (persist verdict, eviction, closed-app Background Sync, notification rendering); without it the native app's gains on Android are asserted, not shown.",
+      "options": [
+        "Run the offline-device-probes runbook on an Android phone (installed + browser)",
+        "Skip"
+      ],
+      "recommended": "Run it - it is a phone and an evening, and it tells the roadmap which native features are actually improvements on Android."
+    }
+  ]
+}

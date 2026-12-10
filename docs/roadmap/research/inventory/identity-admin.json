@@ -1,0 +1,1318 @@
+{
+  "area": "identity-admin",
+  "summary": "Agrent/Auth, Agrent/Account, Agrent/Admin and Agrent/Notifications (with the Core push and farm-gate files they rely on) form the identity spine, about 10k lines of Swift. It covers: browser PKCE sign-in for Google and Microsoft in an ephemeral session; native Apple sign-in with its own MFA ticket; a 9-state auth machine fed by token holds (access key, then terms) and server refusals (suspended, deletion-pending, per-farm MFA); a Keychain store with compare-and-swap; a single SessionReset registry guarded by a test; multi-farm resolution with a per-farm view identity; Профил (picture, farms, digest, delete account); the farm wizard; and an Админ index over members/invites, the farm profile (If-Match/409 rebase), the public brand (consent v2, handle, publication, A6 card), four platform-only tools, Diagnostics and Theme. Известия plus APNs push complete the area, with per-farm registration and a PushLink router. The access keys are invitation codes, not passkeys. Two server gaps block strict parity on Android: Apple sign-in (server accepts only iOS-audience tokens, and /native/start lacks an apple provider) and push (PushPlatform is WEB|IOS only, with no FCM sender). The 718-line agrent-android skeleton already has Custom Tabs PKCE and single-flight refresh, but uses deprecated EncryptedSharedPreferences and sends no client or contract headers.",
+  "features": [
+    {
+      "name": "Sign-in screen and browser sign-in (Google, Microsoft Entra) over PKCE",
+      "purpose": "Sign the person in through the system browser and exchange a one-time code for a bearer access + refresh pair. This is the only way into the app for most accounts.",
+      "screens": [
+        "SignInView (Agrent/AgrentApp.swift)",
+        "SignInText copy: «Вход с Google», «Вход с Microsoft», «Вход с Apple»"
+      ],
+      "endpoints": [
+        "GET /api/auth/native/start?redirect_uri=bg.agrent.app://auth/callback&code_challenge=<S256>&code_challenge_method=S256&provider=google|microsoft-entra-id (opened in the browser, not fetched; the Android scheme is bg.agrent.android://auth/callback)",
+        "POST /api/auth/native/exchange {code, code_verifier} -> {accessToken, refreshToken, expiresIn, termsPending?, accessPending?}",
+        "POST /api/auth/token/refresh {refreshToken} -> rotated pair (single-flight)",
+        "GET /api/auth/me (immediately after sign-in, see Current user)"
+      ],
+      "rules": [
+        "Ephemeral browser session (owner ruling 2026-10-21, agrent-ios#379): the shared Safari cookie jar let an existing web session decide WHICH account signed in. The known cost is that Google asks for the account every time.",
+        "PKCE uses S256 only, because the server refuses plain. The verifier is base64url without padding, built from 32 random bytes.",
+        "The server accepts only provider=google or microsoft-entra-id; anything else gets 400 unsupported_provider (agri-saas src/app/api/auth/native/start/route.ts SUPPORTED_PROVIDERS).",
+        "redirect_uri_not_allowed and invalid_redirect_uri get their own Bulgarian message that names NATIVE_AUTH_REDIRECT_ALLOWLIST, because they are a server configuration fault. An empty allowlist refuses every redirect, and the server logs allowlist_unconfigured.",
+        "There is no in-app second factor on the browser path. native/exchange is 'inherit-satisfied', so MFA happens in the web sign-in.",
+        "The server rotates refresh tokens and revokes the whole family on reuse. Refresh must therefore be single-flight AND compare-and-swap against a sign-out that lands mid-refresh (TokenStore.update(ifRefreshToken:), #289).",
+        "beginFreshSession runs the full SessionReset at the START of every sign-in, not only at sign-out.",
+        "The sign-in notice (the deletion date after «Изтрий профила», or 'session ended') shows only in .signedOut and is announced at high priority.",
+        "Voice Control names come from A11y.spokenNames with the Cyrillic name first and the English name second.",
+        "Every request is stamped through ClientHeader.stamp. Auth sessions use NoURLCache."
+      ],
+      "iosFiles": [
+        "Agrent/AgrentApp.swift",
+        "Agrent/Auth/AuthClient.swift",
+        "Agrent/Auth/PKCE.swift",
+        "Agrent/Auth/TokenStore.swift",
+        "Agrent/API/ClientHeader.swift"
+      ],
+      "iosTests": [
+        "Tests/NativeSignInTests.swift",
+        "Tests/AuthMessageTests.swift",
+        "Tests/RefreshReplayTests.swift",
+        "Tests/SessionRefusedTests.swift",
+        "Tests/ClientHeaderTests.swift",
+        "Tests/NoURLCacheTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "ASWebAuthenticationSession (prefersEphemeralWebBrowserSession = true)",
+        "CryptoKit SHA256",
+        "SecRandomCopyBytes",
+        "URLSession"
+      ],
+      "androidApproach": "Extend the skeleton's AuthClient.kt and Pkce.kt. Launch a Custom Tab; where the installed browser supports it, use the newer androidx.browser Auth Tab / ephemeral browsing (verify library and Chrome versions at build time), and fall back to a normal Custom Tab otherwise (see openQuestions). Capture bg.agrent.android://auth/callback in an exported Activity intent-filter; this scheme was already on the server allowlist on 2026-09-20 per the agrent-android README. Use SecureRandom and MessageDigest SHA-256. Keep the verifier in SavedStateHandle or the encrypted store so that process death during the browser round-trip does not lose it. Use a Mutex single-flight refresh, which the skeleton ApiClient already has, plus a compare-and-swap write.",
+      "size": "M",
+      "dependsOn": [
+        "Token storage, session identity and refusal notices",
+        "Client headers and API client (cross-cutting)"
+      ],
+      "roleOrFlagGating": "None; every person."
+    },
+    {
+      "name": "Sign in with Apple",
+      "purpose": "Native Apple sign-in on iOS, required because iOS offers third-party sign-in. Produces the same bearer pair, or an MFA ticket.",
+      "screens": [
+        "SignInView: SignInWithAppleButton"
+      ],
+      "endpoints": [
+        "POST /api/auth/native/apple {identityToken, nonce (raw), code_challenge} -> 200 {accessToken, refreshToken, expiresIn, termsPending?, accessPending?} | 202 {status:'mfa_required', ticket, expiresIn}"
+      ],
+      "rules": [
+        "The nonce is 32 fresh random bytes in hex. Apple receives the lowercase-hex SHA-256 of it, and the server receives the raw value.",
+        "The server claims each nonce once, so a retry is always a NEW Apple request with a new nonce. In-flight nonces are keyed by a state UUID and bounded at 8.",
+        "Only the email scope is requested. 400 email_required means Apple sent no email.",
+        "503 or 404 means Apple sign-in is not enabled. The route stays dormant until APPLE_BUNDLE_ID is set.",
+        "403 MFA_REQUIRED and 403 MFA_ENROLLMENT_REQUIRED each get their own Bulgarian message; anything else falls back to UserMessage.httpText.",
+        "The 202 body is checked on `status`, and the 200 body is decoded leniently.",
+        "The server verifies the identity token's audience against APPLE_BUNDLE_ID (the iOS bundle id), so a token minted for another client id is refused."
+      ],
+      "iosFiles": [
+        "Agrent/Auth/AppleSignIn.swift",
+        "Agrent/Auth/AuthClient.swift",
+        "Agrent/AgrentApp.swift"
+      ],
+      "iosTests": [
+        "Tests/NativeSignInTests.swift",
+        "Tests/AppleSecondFactorTests.swift",
+        "Tests/AuthMessageTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "AuthenticationServices SignInWithAppleButton / ASAuthorizationAppleIDProvider",
+        "CryptoKit"
+      ],
+      "androidApproach": "Android has no native Apple SDK. The only paths are: (a) omit the Apple button; or (b) a server change that adds web Sign in with Apple (Services ID + return URL) as provider=apple on /api/auth/native/start, which today allows only google and microsoft-entra-id, after which Android uses the same Custom Tab flow. Until then an account that only ever signed in with Apple (often a Hide-My-Email relay address) cannot sign in on Android. See openQuestions.",
+      "size": "M",
+      "dependsOn": [
+        "Sign-in screen and browser sign-in (Google, Microsoft Entra) over PKCE"
+      ],
+      "roleOrFlagGating": "Server-dormant unless APPLE_BUNDLE_ID is set."
+    },
+    {
+      "name": "Second factor at Apple sign-in",
+      "purpose": "Finish an Apple sign-in that the server answered with mfa_required, by entering a 6-digit code against a short-lived ticket.",
+      "screens": [
+        "SecondFactorView"
+      ],
+      "endpoints": [
+        "POST /api/auth/native/mfa {ticket, code, code_verifier} -> token pair"
+      ],
+      "rules": [
+        "The ticket lives about 5 minutes. The phone tracks the deadline locally and shows no countdown.",
+        "400 MFA_CODE_INVALID with params.attemptsRemaining means retype, showing «Остават N опита» (singular «1 опит»). At 0 attempts, restart.",
+        "400 MFA_CODE_MALFORMED means retype.",
+        "403 MFA_TICKET_INVALID means restart. Expired, used, unknown and mismatched tickets all share this one code.",
+        "Any other failure keeps the typed code and allows another try, unless the ticket has expired.",
+        "Digits only, at most 6, filled through .oneTimeCode. The field clears only when the server refused the code, and focus returns to it."
+      ],
+      "iosFiles": [
+        "Agrent/Auth/SecondFactorView.swift",
+        "Agrent/Auth/AppleSignIn.swift",
+        "Agrent/Auth/AuthClient.swift"
+      ],
+      "iosTests": [
+        "Tests/AppleSecondFactorTests.swift",
+        "Tests/NativeSignInTests.swift"
+      ],
+      "iosPlatformApis": [
+        "textContentType(.oneTimeCode)",
+        "AccessibilityFocusState",
+        "AccessibilityNotification.Announcement"
+      ],
+      "androidApproach": "Needed only if Apple sign-in exists on Android. Otherwise drop it, because the browser path inherits MFA. If built: OutlinedTextField with KeyboardType.NumberPassword and the Compose autofill content type for one-time codes; focus requested back after a refusal; a TalkBack live region for the attempts line.",
+      "size": "S",
+      "dependsOn": [
+        "Sign in with Apple"
+      ],
+      "roleOrFlagGating": "Accounts with MFA enrolled."
+    },
+    {
+      "name": "Per-farm second factor",
+      "purpose": "A farm whose security policy demands a second factor refuses its routes with MFA_REQUIRED. The app asks for the code over the open farm and then reloads every screen of that farm.",
+      "screens": [
+        "FarmSecondFactorView (sheet over MainTabView)",
+        "FarmGate"
+      ],
+      "endpoints": [
+        "POST /api/t/{slug}/security/mfa/challenge/verify {code} -> {success:true} | {success:false, remaining}; 429 too many attempts"
+      ],
+      "rules": [
+        "Triggered by a 403 MFA_REQUIRED on /api/t/{slug}/** for the OPEN farm only. A refusal from another farm's request is ignored (FarmSecondFactor.refused(by:open:)).",
+        "The sheet offers «Не сега». It cannot be dismissed while a submit is in flight.",
+        "On success, releases += 1. FarmGate keys MainTabView on \"slug#releases\", so every screen the farm had refused loads again without its own retry logic.",
+        "429 has its own message. Wrong codes show the remaining count."
+      ],
+      "iosFiles": [
+        "Agrent/Auth/FarmSecondFactor.swift",
+        "Agrent/Core/FarmGate.swift"
+      ],
+      "iosTests": [
+        "Tests/FarmSecondFactorTests.swift",
+        "Tests/ListChromeTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI sheet(item:) + interactiveDismissDisabled",
+        "Observation"
+      ],
+      "androidApproach": "A process-wide StateFlow<OwedFactor?> raised by the API layer when it sees 403 MFA_REQUIRED for the open slug. Show a ModalBottomSheet whose sheetState confirmValueChange refuses Hidden while submitting. Rebuild the farm's nav graph and farm-scoped ViewModels by wrapping it in key(\"$slug#$releases\").",
+      "size": "M",
+      "dependsOn": [
+        "Multi-farm resolution and switching",
+        "Client headers and API client (cross-cutting)"
+      ],
+      "roleOrFlagGating": "Farm security policy (server); applies to every role."
+    },
+    {
+      "name": "Access-key gate (invitation codes, NOT passkeys)",
+      "purpose": "During closed access, a signed-in person without access must redeem an invitation code before any farm opens.",
+      "screens": [
+        "AccessKeyView"
+      ],
+      "endpoints": [
+        "POST /api/auth/access-key {key} -> {ok, granted}; 403 ACCESS_KEY_INVALID covers unknown, used and revoked keys"
+      ],
+      "rules": [
+        "The format is AGR-XXXX-XXXX (agri-saas #3463, owner 2026-12-08). These are invitation codes, not WebAuthn passkeys.",
+        "The server forgives case, spaces, dashes, a missing «AGR» and Cyrillic look-alike letters, so the client sends the key TRIMMED only and never normalises it.",
+        "The state comes from the token's accessPending flag, or from an ACCESS_KEY_REQUIRED refusal notice. The access hold is checked BEFORE termsPending (#3463).",
+        "After a grant, APIClient.accessGranted() expires the access token so the next refresh mints a token without the hold, and /me is then re-read.",
+        "Sign-out stays reachable from this state (endsOnRefusal applies)."
+      ],
+      "iosFiles": [
+        "Agrent/Auth/AccessKey.swift",
+        "Agrent/Auth/AccessKeyView.swift",
+        "Agrent/Auth/AuthClient.swift"
+      ],
+      "iosTests": [
+        "Tests/AccessKeyTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI TextField (no autocorrection, characters capitalisation)"
+      ],
+      "androidApproach": "A plain text field with KeyboardCapitalization.Characters and autoCorrect off. No Credential Manager, no passkey API, and no assetlinks.json are needed for this feature.",
+      "size": "S",
+      "dependsOn": [
+        "Token storage, session identity and refusal notices"
+      ],
+      "roleOrFlagGating": "Server-driven hold (accessPending)."
+    },
+    {
+      "name": "Terms acceptance",
+      "purpose": "Hold a session whose person has not accepted the current terms version until they accept it.",
+      "screens": [
+        "TermsAcceptanceView"
+      ],
+      "endpoints": [
+        "GET /api/auth/terms -> {version, url} (url is relative, e.g. /terms); 404 means 'not yet' copy",
+        "POST /api/auth/accept-terms {acceptedTerms:true, termsVersion:<version shown>}"
+      ],
+      "rules": [
+        "Always send the version that was SHOWN. On terms_version_stale, re-fetch and ask again; never resend the server's currentVersion.",
+        "After acceptance, APIClient.termsAccepted() expires the access token so /me refreshes into a token minted after acceptance.",
+        "The hold comes from the token's termsPending flag or a termsPending refusal notice, and is ordered after accessPending."
+      ],
+      "iosFiles": [
+        "Agrent/Auth/TermsAcceptance.swift",
+        "Agrent/Auth/TermsAcceptanceView.swift",
+        "Agrent/Auth/AuthClient.swift"
+      ],
+      "iosTests": [
+        "Tests/NativeSignInTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SFSafariViewController / Link to resolved terms URL"
+      ],
+      "androidApproach": "A Compose screen with the terms URL resolved against the base URL and opened in a Custom Tab, then the accept call. Forcing a refresh means expiring the stored access token.",
+      "size": "S",
+      "dependsOn": [
+        "Token storage, session identity and refusal notices"
+      ],
+      "roleOrFlagGating": "Server-driven hold (termsPending)."
+    },
+    {
+      "name": "Suspended account screen",
+      "purpose": "Tell a suspended person they are locked out, re-check on every return to the app, and let them cancel a pending erasure without lifting the suspension.",
+      "screens": [
+        "SuspendedView"
+      ],
+      "endpoints": [
+        "GET /api/auth/me (403 ACCOUNT_SUSPENDED may carry erasesAt; 200 lifts the suspension)",
+        "DELETE /api/account/deletion (allowed while suspended)"
+      ],
+      "rules": [
+        "The copy is the web's /suspended text, verbatim.",
+        "«Отмени изтриването» appears ONLY when erasesAt is present in /me's refusal (agri-saas #1670).",
+        "/me is re-checked on every foreground return.",
+        "Final refusals are ACCOUNT_ALREADY_ERASED, ACCOUNT_TERMINATED and ACCOUNT_SUSPENDED. After cancelling, the notice reads «Изтриването е отменено. Достъпът до профила остава спрян.»",
+        "Suspended state is stored in TokenStore (suspended, suspendedErasesAt), so a relaunch lands on this screen."
+      ],
+      "iosFiles": [
+        "Agrent/Auth/SuspendedView.swift",
+        "Agrent/Auth/AuthClient.swift",
+        "Agrent/API/AccountDeletionAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/AccountSuspensionTests.swift",
+        "Tests/ListChromeTests.swift"
+      ],
+      "iosPlatformApis": [
+        "scenePhase",
+        "AccessibilityNotification.Announcement"
+      ],
+      "androidApproach": "A Compose screen driven by AuthState.Suspended(erasesAt). ProcessLifecycleOwner ON_START triggers the /me re-check.",
+      "size": "S",
+      "dependsOn": [
+        "Token storage, session identity and refusal notices",
+        "Account deletion request"
+      ],
+      "roleOrFlagGating": "Server state (User.suspendedAt)."
+    },
+    {
+      "name": "Deletion pending and restore",
+      "purpose": "A person who asked to be deleted and signs in again during the grace period chooses to restore the account or to leave.",
+      "screens": [
+        "DeletionPendingView"
+      ],
+      "endpoints": [
+        "DELETE /api/account/deletion -> {wasRequested} (wasRequested:false is also success)",
+        "GET /api/auth/me (deletion {requestedAt, erasesAt})"
+      ],
+      "rules": [
+        "Signing in does NOT cancel a deletion (owner ruling 2026-10-11). Only «Възстанови профила» does; the other choice is Изход.",
+        "After a restore, refresh /me and call deletionCancelled(). Handle an account that was suspended in the meantime by moving to SuspendedView.",
+        "VoiceOver announcements use high priority after a ~600 ms delay, so the screen swap does not cut them short.",
+        "While deletion is pending, the server refuses mutations with ACCOUNT_DELETION_PENDING. /api/auth/** and /api/account/** are exempt by prefix."
+      ],
+      "iosFiles": [
+        "Agrent/Auth/DeletionPendingView.swift",
+        "Agrent/Auth/AuthClient.swift",
+        "Agrent/API/AccountDeletionAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/AccountSuspensionTests.swift",
+        "Tests/AccountDeletionTests.swift",
+        "Tests/ListChromeTests.swift"
+      ],
+      "iosPlatformApis": [
+        "AccessibilityNotification.Announcement (speechAnnouncementPriority .high)"
+      ],
+      "androidApproach": "A Compose screen for AuthState.DeletionPending(erasesAt), with dates formatted through the Kotlin BgDate port. Use a live-region announcement rather than the deprecated View.announceForAccessibility.",
+      "size": "S",
+      "dependsOn": [
+        "Current user (/me), feature flags and per-farm role"
+      ],
+      "roleOrFlagGating": "Server state (User.deletionRequestedAt)."
+    },
+    {
+      "name": "Account deletion request",
+      "purpose": "In-app account deletion (App Store 5.1.1(v); Google Play's account-deletion policy requires the same) with a 30-day grace period set by the server.",
+      "screens": [
+        "DeleteAccountView (AccountDeletionText)",
+        "ProfileView «Изтрий профила» row"
+      ],
+      "endpoints": [
+        "POST /api/account/deletion -> {alreadyRequested, erasesAt}"
+      ],
+      "rules": [
+        "Four explanatory paragraphs (the web's privacy.deleteRequest text), a link to /privacy, then ONE confirmation dialog.",
+        "The request revokes every session, so the client ends the session locally and shows the server's erasesAt date on the sign-in screen. No grace-period days are hard-coded.",
+        "A notSignedIn answer shows the sessionEnded copy.",
+        "iOS holds a background task so the request survives the app being backgrounded.",
+        "The data export (GET /api/account/export) stays on the web (owner 2026-10-11)."
+      ],
+      "iosFiles": [
+        "Agrent/Account/DeleteAccountView.swift",
+        "Agrent/API/AccountDeletionAPI.swift",
+        "Agrent/Auth/AuthClient.swift"
+      ],
+      "iosTests": [
+        "Tests/AccountDeletionTests.swift",
+        "Tests/AccountSuspensionTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UIApplication.beginBackgroundTask",
+        "confirmationDialog"
+      ],
+      "androidApproach": "Launch the request in an application-scoped coroutine so it survives rotation and leaving the screen, then end the session. Use an AlertDialog with a destructive confirm. The Play Console must also list a web deletion URL; reuse the web flow for it.",
+      "size": "S",
+      "dependsOn": [
+        "Sign-out, session reset and server revoke"
+      ],
+      "roleOrFlagGating": "Every person."
+    },
+    {
+      "name": "Sign-out, session reset and server revoke",
+      "purpose": "End a session completely: per-user state cleared locally and synchronously, push tokens removed per farm, and the refresh-token family revoked on the server.",
+      "screens": [
+        "SignOutConfirmation (dialog from ProfileView «Изход»)"
+      ],
+      "endpoints": [
+        "DELETE /api/t/{slug}/push-subscriptions {platform, deviceToken} for each member farm (farewell)",
+        "POST /api/auth/native/revoke {refreshToken} (unauthenticated, 15 s timeout, one attempt)"
+      ],
+      "rules": [
+        "A single confirmation dialog (owner 2026-10-06). When the outbox has pending items, the message says they stay on the phone. They are parked under user A's id and are not deleted.",
+        "Order: read the refresh token and push credentials FIRST; run SessionReset.endSession() locally and synchronously with no network; then, in a detached task, send the push DELETEs with the captured bearer and call native/revoke.",
+        "NEVER call /api/auth/logout: it is cookie-only, and a source guard enforces this.",
+        "SessionReset resets: CurrentUserStore, BottomTabsStore, ExchangeUnreadStore, ChannelUnreadStore, LiveUpdates, NotificationsStore, OutboxStore (in memory only), RateLimitPause.messages, DashboardPreferences, TrendsFocus, FeatureFlags, AccountAvatarStore, FarmStore, PushRegistrar, PushInbox, PushPermission, FarmSecondFactor, UsageEvents. It also clears FarmWizardDrafts, FarmRecordAPI.removeGenerated() and PreviewFile.removeAll(), and purges ResponseCache, which is keyed by user + farm.",
+        "SignOutHygieneTests.testEverySingletonIsAccountedFor fails when a new `static let shared` is not in the reset list.",
+        "Under the UI-test seam the Keychain is never cleared."
+      ],
+      "iosFiles": [
+        "Agrent/Auth/SessionReset.swift",
+        "Agrent/Auth/AuthClient.swift",
+        "Agrent/Account/SignOutConfirmation.swift",
+        "Agrent/Core/PushRegistrar.swift"
+      ],
+      "iosTests": [
+        "Tests/SignOutHygieneTests.swift",
+        "Tests/PushRegistrationTests.swift",
+        "Tests/FarmWizardDraftTests.swift",
+        "Tests/FeatureFlagsTests.swift",
+        "Tests/UsageEventsTests.swift",
+        "Tests/AccountCardTests.swift",
+        "Tests/BottomTabsTests.swift",
+        "Tests/OutboxTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "Keychain (SecItemDelete)",
+        "UserDefaults",
+        "FileManager",
+        "detached Task"
+      ],
+      "androidApproach": "One SessionReset object that every per-user singleton or Hilt @Singleton registers with. A JVM unit test scans the sources for `object` / @Singleton holders and fails on any that are unregistered (the Android counterpart of the #filePath source test). The network farewell runs in an application CoroutineScope with an OkHttp per-call 15 s timeout and no retry.",
+      "size": "M",
+      "dependsOn": [
+        "Token storage, session identity and refusal notices",
+        "Push registration, permission and tap routing"
+      ],
+      "roleOrFlagGating": "Every person."
+    },
+    {
+      "name": "Token storage, session identity and refusal notices",
+      "purpose": "Persist the bearer pair and session holds safely, know whose session it is, and turn server refusals into state transitions.",
+      "screens": [
+        "(none; drives AuthClient.State: signedOut, signingIn, signedIn, termsPending, accessKeyRequired, codeRequired, deletionPending(erasesAt), suspended(erasesAt), failed)"
+      ],
+      "endpoints": [
+        "POST /api/auth/token/refresh {refreshToken}",
+        "Any /api/** answering 403 ACCESS_KEY_REQUIRED / terms hold / ACCOUNT_SUSPENDED / refresh refusal"
+      ],
+      "rules": [
+        "The Keychain service is bg.agrent.app.tokens, account 'current', accessibility AfterFirstUnlock. Stored fields: accessToken, refreshToken, expiresAt, termsPending, accessPending, suspended, suspendedErasesAt. isExpired uses a 30 s skew.",
+        "One lock guards every write. update(ifRefreshToken:) and clear(ifRefreshToken:) compare and swap, so a late refresh cannot resurrect a signed-out session (#289).",
+        "The owner user id is a separate item. SessionIdentity FAILS CLOSED: if the identity is unknown, the cache is off and the outbox is hidden.",
+        "The access token is an encrypted JWE, so the client cannot read claims. /api/auth/me is the authority.",
+        "SessionEpoch stamps every async result, and results from an earlier session are dropped.",
+        "APIClient posts notices (termsPending, accessPending, suspended, sessionRefused). endsOnRefusal applies only to signedIn, termsPending and accessKeyRequired."
+      ],
+      "iosFiles": [
+        "Agrent/Auth/TokenStore.swift",
+        "Agrent/Auth/SessionIdentity.swift",
+        "Agrent/Auth/SessionReset.swift",
+        "Agrent/Auth/AuthClient.swift"
+      ],
+      "iosTests": [
+        "Tests/SessionRefusedTests.swift",
+        "Tests/RefreshReplayTests.swift",
+        "Tests/SignOutHygieneTests.swift",
+        "Tests/CurrentUserRefreshTests.swift",
+        "Tests/AccountSuspensionTests.swift",
+        "Tests/PushPermissionTests.swift",
+        "Tests/ActiveFarmTests.swift"
+      ],
+      "iosPlatformApis": [
+        "Keychain Services (kSecAttrAccessibleAfterFirstUnlock)",
+        "NSLock",
+        "NotificationCenter"
+      ],
+      "androidApproach": "Replace the skeleton's EncryptedSharedPreferences (androidx.security:security-crypto 1.1.0-alpha06, deprecated) with an Android Keystore AES-GCM key plus DataStore (or Tink). Exclude the token file from Auto Backup and device-to-device transfer through dataExtractionRules. Treat AEADBadTagException or KeyPermanentlyInvalidatedException as signed-out rather than crashing. Use a Mutex-guarded compare-and-swap. Model AuthState as a sealed class in a StateFlow. Refusal notices become a SharedFlow from the API layer. A sessionEpoch Long is checked before a ViewModel applies a result.",
+      "size": "M",
+      "dependsOn": [
+        "Client headers and API client (cross-cutting)"
+      ],
+      "roleOrFlagGating": "None."
+    },
+    {
+      "name": "Current user (/me), feature flags and per-farm role",
+      "purpose": "One read of who the person is: role, permissions, flags, deletion state, avatar, tab order and digest opt-in. Everything else gates on it.",
+      "screens": [
+        "(store) CurrentUserStore; DiagnosticsView shows resolved flags"
+      ],
+      "endpoints": [
+        "GET /api/auth/me -> {user{id, name, email, role, bottomTabOrder, avatarUrl, deletion{requestedAt, erasesAt}, permissions{canWrite, canAdmin}, channelDigestOptIn}, featureFlags{key:bool}, tenant{id, name, slug}}"
+      ],
+      "rules": [
+        "Cache-first, then fresh: a fresh value beats a cached one, and fresh flags replace cached flags.",
+        "A flag that is absent counts as OFF (FeatureFlags.isOn compares with true).",
+        "isOperator means role == MECHANISATOR (operator lockdown); anything under /api/t/{slug}/ outside the allowed set returns 403 for them.",
+        "inFarm(role:permissions:) re-derives role and tier for the OPEN farm, because /me names only the oldest membership.",
+        "Re-read on every foreground return and after holds are lifted.",
+        "Decoding is tolerant (DecoderToleranceTests): unknown fields and enum values do not break it."
+      ],
+      "iosFiles": [
+        "Agrent/API/CurrentUser.swift",
+        "Agrent/Core/FeatureFlags.swift"
+      ],
+      "iosTests": [
+        "Tests/CurrentUserRefreshTests.swift",
+        "Tests/FeatureFlagsTests.swift",
+        "Tests/DecoderToleranceTests.swift",
+        "Tests/ProfileTests.swift",
+        "Tests/AccountCardTests.swift",
+        "Tests/BottomTabsTests.swift"
+      ],
+      "iosPlatformApis": [
+        "Observation",
+        "Codable"
+      ],
+      "androidApproach": "A UserRepository exposing StateFlow<CurrentUser?>, with kotlinx.serialization ignoreUnknownKeys=true and coerceInputValues for unknown enum values. FeatureFlags is a map-backed object where an absent key is false. Refresh on ProcessLifecycleOwner ON_START.",
+      "size": "M",
+      "dependsOn": [
+        "Token storage, session identity and refusal notices"
+      ],
+      "roleOrFlagGating": "Source of every flag and role gate."
+    },
+    {
+      "name": "Multi-farm resolution and switching",
+      "purpose": "Open the right farm before the first frame, reconcile it against the person's farm list, switch farms, and say aloud when a farm is lost or opened.",
+      "screens": [
+        "FarmGate (states: active, resolving «Зареждане на стопанството…», none «Нямате стопанство» or the wizard, failed + retry)",
+        "OutsideAFarm (toolbar link to Профил)",
+        "ProfileView farm list"
+      ],
+      "endpoints": [
+        "GET /api/me/farms -> [{slug, name, role, isPlatform, permissions}] (order is a contract: oldest first, matching /me)",
+        "GET /api/auth/me"
+      ],
+      "rules": [
+        "Resolution order: the farm remembered in UserDefaults key farm.active.v1.{userID} (synchronous, no request); else the list if already read; else /me's tenant; else .none or .failed.",
+        "The list reconciles the open farm. A farm missing from the list sets lostAccess, its cached data is dropped, and an alert «Стопанството вече не е достъпно» is raised 600 ms LATER, so a dismissing sheet cannot swallow it.",
+        "Each farm gets a new view identity, keyed on slug (not name) plus the second-factor releases. Otherwise tabs would show the previous farm's records.",
+        "A switch is announced: «Отворено е стопанство «X».» This happens only for a person's own switch or a newly created farm, never for the first farm at launch.",
+        "Changing farms resets ExchangeUnreadStore and RateLimitPause. Only one list request runs at a time, and a choices counter discards stale lists.",
+        "offersPlatformPrices = isPlatform && role is OWNER or ADMIN; this gates the platform admin rows.",
+        "The farm list refreshes on every foreground return, in every state, so an invitation accepted on the web appears.",
+        "The launch task lives on a container, not a Group: a modifier attached per child re-ran resolution in a loop."
+      ],
+      "iosFiles": [
+        "Agrent/Core/ActiveFarm.swift",
+        "Agrent/Core/FarmGate.swift",
+        "Agrent/API/FarmsAPI.swift",
+        "Agrent/API/FarmPath.swift"
+      ],
+      "iosTests": [
+        "Tests/ActiveFarmTests.swift",
+        "Tests/PushLinkTests.swift",
+        "Tests/AppRouterTests.swift",
+        "Tests/ProfileTests.swift",
+        "Tests/DecoderToleranceTests.swift",
+        "Tests/SignOutHygieneTests.swift",
+        "Tests/PathEncodingTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UserDefaults",
+        "scenePhase",
+        "AccessibilityNotification.Announcement",
+        "SwiftUI .id() identity"
+      ],
+      "androidApproach": "A FarmRepository with a StateFlow<FarmState>, using a DataStore key per user id for the remembered farm. The farm-scoped nav graph sits inside key(slug + releases) with a farm-scoped ViewModelStoreOwner (or a Hilt custom component) so a switch discards every screen's state. Announce with a polite or assertive live region or a pane title after a delay. Show the lost-access AlertDialog only after the sheet has settled. ProcessLifecycleOwner ON_START triggers refreshFarms. Run resolution in a ViewModel or init, not in a recomposition-sensitive LaunchedEffect.",
+      "size": "L",
+      "dependsOn": [
+        "Current user (/me), feature flags and per-farm role"
+      ],
+      "roleOrFlagGating": "All roles; platform rows need isPlatform plus OWNER or ADMIN."
+    },
+    {
+      "name": "Profile page (Профил)",
+      "purpose": "The person's own page: account card, picture, farm list and switch, add a farm, notifications switch, channel digest, assistant memory, sign-out, delete account and app version.",
+      "screens": [
+        "ProfileView",
+        "AccountCard / AccountAvatarCircle",
+        "AccountPictureRows",
+        "ChannelDigest switch",
+        "SignOutConfirmation",
+        "DeleteAccountView"
+      ],
+      "endpoints": [
+        "GET /api/me/farms",
+        "PUT /api/account/channel-digest {optIn} (value comes from /me channelDigestOptIn; no GET)",
+        "GET /api/auth/me"
+      ],
+      "rules": [
+        "Reached ONLY from Админ through the account card (owner 2026-10-07). Available to every role (owner 2026-10-06). OutsideAFarm also links to it, because it is the only way to Изход.",
+        "Name editing is NOT offered: PATCH /api/account/profile is not in openapi.json (owner rule: the spec is the contract).",
+        "«Добави стопанство» is gated by flag social.farm-registration.",
+        "The channel digest switch is gated by flag social.channels AND requires channelDigestOptIn to be present in /me.",
+        "The assistant memory link is gated by flags assistant.enabled AND assistant.memory.",
+        "The notifications switch is per PERSON, stored in UserDefaults push.off.{userID}.",
+        "The version comes from AppVersion."
+      ],
+      "iosFiles": [
+        "Agrent/Account/ProfileView.swift",
+        "Agrent/Admin/AccountCard.swift",
+        "Agrent/Account/AccountPictureRows.swift",
+        "Agrent/Channels/ChannelDigest.swift"
+      ],
+      "iosTests": [
+        "Tests/ProfileTests.swift",
+        "Tests/AccountCardTests.swift",
+        "Tests/ChannelDigestTests.swift",
+        "Tests/AppVersionTests.swift",
+        "Tests/AssistantMemoryTests.swift",
+        "Tests/HapticSiteTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI List/Form",
+        "Toggle",
+        "Bundle version"
+      ],
+      "androidApproach": "A Compose LazyColumn page. The digest switch is optimistic and rolls back on error. Read the version from PackageInfo.versionName. Rows hidden by a flag are absent, not disabled.",
+      "size": "M",
+      "dependsOn": [
+        "Current user (/me), feature flags and per-farm role",
+        "Multi-farm resolution and switching",
+        "Account picture"
+      ],
+      "roleOrFlagGating": "All roles; individual rows flag-gated as listed."
+    },
+    {
+      "name": "Account picture (upload, remove, display)",
+      "purpose": "Set or remove the person's picture and show avatars safely, whether they are served by us or by a third party.",
+      "screens": [
+        "AccountPictureRows",
+        "AccountAvatarCircle",
+        "AccountAvatar (AccountAvatarStore)"
+      ],
+      "endpoints": [
+        "POST /api/account/avatar multipart field 'file' (JPEG or WebP, max 4 MB) -> {imageUrl}",
+        "DELETE /api/account/avatar",
+        "GET /api/account/avatar/{userId} (bearer)"
+      ],
+      "rules": [
+        "HEIC is refused (owner 2026-10-16). The client cover-crops to 256x256 sRGB on white and writes JPEG at quality 0.85 with no EXIF. The source is capped at 120 MP.",
+        "avatarUrl has three shapes: null means initials and no request; a root-relative /api/account/avatar/<id> is fetched WITH the bearer; an absolute https URL on a third-party host is fetched WITHOUT credentials, capped at 5 MB and 40 MP, and downsampled to 640 px.",
+        "Rejected values: '//host' and '/\\' (they would leak the bearer), non-https URLs, and URLs carrying userinfo.",
+        "PhotosPicker needs no photo-library permission."
+      ],
+      "iosFiles": [
+        "Agrent/Account/AccountPicture.swift",
+        "Agrent/Account/AccountPictureRows.swift",
+        "Agrent/Admin/AccountAvatar.swift",
+        "Agrent/Admin/AccountCard.swift"
+      ],
+      "iosTests": [
+        "Tests/AccountPictureTests.swift",
+        "Tests/AccountCardTests.swift",
+        "Tests/PrivacyManifestTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "PhotosUI PhotosPicker",
+        "ImageIO CGImageSource (downsample)",
+        "CoreGraphics"
+      ],
+      "androidApproach": "Use ActivityResultContracts.PickVisualMedia (Photo Picker, no permission). Decode with ImageDecoder and setTargetSize, centre-crop to 256x256 on white, then Bitmap.compress(JPEG, 85), which writes no EXIF. Refuse HEIF by MIME type. Use a Coil/OkHttp interceptor that attaches Authorization ONLY when the resolved URL's origin equals the API origin, after rejecting // and /\\ forms before resolution.",
+      "size": "M",
+      "dependsOn": [
+        "Current user (/me), feature flags and per-farm role"
+      ],
+      "roleOrFlagGating": "All roles."
+    },
+    {
+      "name": "Farm creation wizard",
+      "purpose": "Let a person create a farm (company with an ЕИК, or an individual) during onboarding or from Профил. The new farm opens straight away.",
+      "screens": [
+        "FarmWizardView (steps: type, eik (company only), name, done)",
+        "FarmWizardText"
+      ],
+      "endpoints": [
+        "GET /api/public/eik-check?eik=... -> {valid, looksLikeEgn, registryName}",
+        "POST /api/me/farms {name, eik?} -> created farm + identityVerification"
+      ],
+      "rules": [
+        "The ЕИК check is debounced 400 ms and starts at 9 or more characters. looksLikeEgn (a personal ID) BLOCKS the step.",
+        "eik is absent for an individual.",
+        "identityVerification is pending_review, deferred, not_requested or unknown. It is never presented as acceptance.",
+        "TERMS_ACCEPTANCE_REQUIRED shows a link to the web accept-terms page.",
+        "The draft lives in UserDefaults farmWizard.draft.v1 with an owner check. Only a VALID ЕИК is saved, and the draft is cleared at sign-out.",
+        "The new farm opens immediately (owner 2026-10-08). interactiveDismissDisabled while busy.",
+        "The whole wizard is gated on flag social.farm-registration. With it off, «Нямате стопанство» says to ask the owner for an invitation."
+      ],
+      "iosFiles": [
+        "Agrent/Account/FarmWizardView.swift",
+        "Agrent/Account/FarmWizardModel.swift",
+        "Agrent/Account/FarmWizardDraft.swift",
+        "Agrent/API/FarmsAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/FarmWizardTests.swift",
+        "Tests/FarmWizardDraftTests.swift",
+        "Tests/SoftHyphensTests.swift",
+        "Tests/ListChromeTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI NavigationStack/sheet",
+        "UserDefaults",
+        "Task debouncing"
+      ],
+      "androidApproach": "Compose steps backed by a ViewModel with a debounced Flow (debounce(400)) for the ЕИК check. Keep the draft in DataStore keyed with the owner id. Block back and sheet dismissal while submitting. After creation, FarmRepository.openCreated(farm).",
+      "size": "M",
+      "dependsOn": [
+        "Multi-farm resolution and switching"
+      ],
+      "roleOrFlagGating": "Flag social.farm-registration."
+    },
+    {
+      "name": "Admin index and theme",
+      "purpose": "Админ: the account card, Тема, farm administration rows, the platform-only tools, the tab customiser, Потребители with a count, and Диагностика.",
+      "screens": [
+        "AdminView",
+        "ThemeRow",
+        "AccountCard",
+        "TabCustomiserRow (bottom-bar editor, Tabs area)"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/admin/members (drives .forbidden and the count)",
+        "GET /api/t/{slug}/admin/farm-profile (producer name on the row)"
+      ],
+      "rules": [
+        "Reached from the app menu, not a tab (operator frequency decides the tab bar). Row order follows owner rulings 2026-10-01, 10-02, 10-04, 10-29.",
+        "The account card is drawn in EVERY state, including .forbidden, because it is every role's way to Профил and Изход.",
+        "A 403 is a first-class .forbidden state («Нямате достъп до този раздел»). It hides everything below the card, including Диагностика.",
+        "Тема appears for all roles (owner 2026-10-29): a segmented automatic, light or dark choice in @AppStorage(AppTheme.storageKey).",
+        "Публичен профил is gated by flag social.public-profile. Цени, Промоции, Календар: поправки and Ключове за достъп appear only when activeFarm.offersPlatformPrices.",
+        "One AdminStore feeds the rows and pages, so a deactivation shows in the count on the way back. Members and invites are never cached (personal data).",
+        "A notification or link closes Админ to show where it leads (#714)."
+      ],
+      "iosFiles": [
+        "Agrent/Admin/AdminView.swift",
+        "Agrent/Admin/AdminStore.swift",
+        "Agrent/Admin/ThemeRow.swift",
+        "Agrent/Admin/AccountCard.swift"
+      ],
+      "iosTests": [
+        "Tests/AppThemeTests.swift",
+        "Tests/AccountCardTests.swift",
+        "Tests/EikStatusTests.swift",
+        "Tests/HapticSiteTests.swift",
+        "Tests/WriteTests.swift"
+      ],
+      "iosPlatformApis": [
+        "@AppStorage",
+        "preferredColorScheme",
+        "Picker(.segmented)"
+      ],
+      "androidApproach": "A Compose screen reached from the app menu. Theme goes through AppCompatDelegate.setDefaultNightMode, or a Compose theme driven by a DataStore value; use the Palette tokens with no Material You dynamic colour (see openQuestions). Use a SegmentedButton row.",
+      "size": "M",
+      "dependsOn": [
+        "Current user (/me), feature flags and per-farm role",
+        "Multi-farm resolution and switching"
+      ],
+      "roleOrFlagGating": "admin.manage for farm rows (403 = forbidden state); platform farm + OWNER/ADMIN for platform tools; social.public-profile."
+    },
+    {
+      "name": "Members and invitations",
+      "purpose": "See the farm's members and pending invitations, invite by email with a role, and deactivate or reactivate members.",
+      "screens": [
+        "MembersView",
+        "MemberRow",
+        "invite sheet"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/admin/members -> bare array",
+        "GET /api/t/{slug}/admin/members?view=invites (lossy decode)",
+        "POST /api/t/{slug}/admin/invites {email, role}",
+        "POST /api/t/{slug}/admin/members/{membershipId}/deactivate (no body)",
+        "POST /api/t/{slug}/admin/members/{membershipId}/reactivate (no body)"
+      ],
+      "rules": [
+        "Invites are safe to retry, because the server upserts on (tenant, email).",
+        "Deactivate and reactivate are NEVER retried: a replay answers 404 (measured 2026-09-22). On a transport error, show 'Неясен резултат' and re-read the list.",
+        "Last-owner guard: the button is disabled and has a spoken label saying why.",
+        "Swipe actions use allowsFullSwipe:false (owner ruling).",
+        "Self-deactivation is NOT guarded on the client; this gap is documented in the code and the server decides.",
+        "Six roles with Bulgarian labels (OWNER, ADMIN, EDITOR, READER, AUDITOR, MECHANISATOR). Statuses: INVITED, ACTIVE, DEACTIVATED, REMOVED, plus unknown.",
+        "Invite delivery states such as BOUNCED show 'not delivered'; only invites sent after 2026-10-20 can carry this.",
+        "Members and invites are never written to disk."
+      ],
+      "iosFiles": [
+        "Agrent/Admin/MembersView.swift",
+        "Agrent/Admin/AdminStore.swift",
+        "Agrent/API/AdminAPI.swift",
+        "Agrent/API/AdminModels.swift"
+      ],
+      "iosTests": [
+        "Tests/PendingInviteTests.swift",
+        "Tests/WriteTests.swift",
+        "Tests/DecoderToleranceTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "swipeActions(allowsFullSwipe:false)",
+        "accessibilityActions"
+      ],
+      "androidApproach": "A LazyColumn with SwipeToDismissBox (no full-swipe commit; require a tap on the revealed action) plus an overflow menu as the accessible path, exposed through semantics customActions. Use a dedicated OkHttp client or call with retryOnConnectionFailure(false) for deactivate and reactivate.",
+      "size": "M",
+      "dependsOn": [
+        "Admin index and theme"
+      ],
+      "roleOrFlagGating": "admin.members / admin.manage (server 403 -> forbidden)."
+    },
+    {
+      "name": "Farm profile (Стопанство) view and edit",
+      "purpose": "View and edit the farm's identity block, with optimistic concurrency and rebasing on a conflict.",
+      "screens": [
+        "FarmProfileView",
+        "FarmProfileEditView",
+        "EikStatusLine"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/admin/farm-profile",
+        "PUT /api/t/{slug}/admin/farm-profile (If-Match: <version>; version 0 = create) body: 11 writable keys + sizeHa + grainProduced with EXPLICIT nulls"
+      ],
+      "rules": [
+        "A 409 STALE_DATA stops the editor. «Презареди» rebases through FarmProfileRebase, which names the fields both people changed.",
+        "eik is NEVER sent: FARM_PROFILE_EIK_NOT_EDITABLE (#1352). ЕГН was removed (owner 2026-10-24, #412).",
+        "sizeHa is parsed strictly: a comma or a dot is accepted; negative values and values over 1,000,000 are rejected. It is displayed in decares.",
+        "Crops are deduplicated case-insensitively, keeping the first spelling; at most 50, each at most 120 characters, displayed through CommodityName.freeText.",
+        "The response REPLACES the screen, and a save report says what the server changed.",
+        "privacyCover hides the screen in the app switcher.",
+        "EikStatus copy: Непроверен / В процес на проверка / Проверен / Не съвпада…, shown in a warning tone and never as an accusation."
+      ],
+      "iosFiles": [
+        "Agrent/Admin/FarmProfileView.swift",
+        "Agrent/Admin/FarmProfileEditing.swift",
+        "Agrent/Admin/EikStatus.swift",
+        "Agrent/API/AdminAPI.swift",
+        "Agrent/API/AdminModels.swift"
+      ],
+      "iosTests": [
+        "Tests/FarmProfileTests.swift",
+        "Tests/FarmProfileEditTests.swift",
+        "Tests/FarmProfileLockTests.swift",
+        "Tests/EikStatusTests.swift",
+        "Tests/DecoderToleranceTests.swift",
+        "Tests/FixtureSeamTests.swift",
+        "Tests/HapticSiteTests.swift"
+      ],
+      "iosPlatformApis": [
+        "scenePhase-driven privacy cover",
+        "Form/TextField decimal input"
+      ],
+      "androidApproach": "An If-Match header from the loaded version, and a full-replace body serialised with explicitNulls=true; do NOT reuse a Json that drops nulls. Show a conflict dialog with a rebase. Use Window.setRecentsScreenshotEnabled(false) (API 33+) or FLAG_SECURE while the screen is shown. Parse decimals with a locale-independent parser that accepts ',' and '.'.",
+      "size": "L",
+      "dependsOn": [
+        "Admin index and theme"
+      ],
+      "roleOrFlagGating": "admin.manage."
+    },
+    {
+      "name": "Public farm profile (brand, handle, consent, publication, share card)",
+      "purpose": "Draft and publish the farm's public page at /f/{handle}, with explicit publishing consent, per-field hiding and a printable A6 card.",
+      "screens": [
+        "PublicProfileView",
+        "PublicProfileEditView",
+        "PublicAddressSheet",
+        "PublishConsentSheet"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/farm-brand (null when no draft)",
+        "PUT /api/t/{slug}/farm-brand (changed fields only; null clears; also {hideTagline|hideAbout|hideOblast|hideCrops: bool})",
+        "PUT /api/t/{slug}/farm-brand/handle {handle} -> {handle, normalised}; FARM_HANDLE_TAKEN params carry up to 3 suggestions",
+        "PUT /api/t/{slug}/farm-brand/consent {textVersion:'v2'}",
+        "PUT /api/t/{slug}/farm-brand/publication {published:true|false}",
+        "GET /api/t/{slug}/farm-brand/share-card -> application/pdf (A6), checked for %PDF"
+      ],
+      "rules": [
+        "Limits: displayName 120, tagline 200, about 2000, crops 40, each crop 80. Oblasts come from the BulgarianRegion names.",
+        "The consent text v2 is the web's wording, verbatim, and is pinned by a hash test (PublishingConsent).",
+        "Publish is disabled until the required fields are filled; the server also sends FARM_BRAND_HANDLE_REQUIRED, FARM_BRAND_DISPLAY_NAME_REQUIRED and FARM_BRAND_CONSENT_REQUIRED.",
+        "Renaming the handle of a PUBLISHED page asks first. Withdrawing («Спри публикуването») never asks for consent.",
+        "The PUT sends ONLY changed fields; null means clear. These semantics are the opposite of the farm-profile PUT.",
+        "The published link is shared through the share sheet."
+      ],
+      "iosFiles": [
+        "Agrent/Admin/PublicProfileView.swift",
+        "Agrent/Admin/PublicProfileEditView.swift",
+        "Agrent/Admin/PublicAddressSheet.swift",
+        "Agrent/Admin/PublishConsentSheet.swift",
+        "Agrent/Admin/PublishingConsent.swift",
+        "Agrent/API/FarmBrandAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/FarmBrandTests.swift",
+        "Tests/PublishAsFarmTests.swift",
+        "Tests/PublicFarmTests.swift",
+        "Tests/FarmDirectoryTests.swift",
+        "Tests/FixtureSeamTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "ShareLink",
+        "PDFKit/QuickLook preview",
+        "CryptoKit (consent hash test)"
+      ],
+      "androidApproach": "Compose screens. A patch serialiser that only writes changed keys while keeping explicit nulls as 'clear' (a sealed Patch<T> of Unchanged/Set/Clear). Share through Intent.ACTION_SEND. For the PDF, write it to cacheDir, share via FileProvider, and preview with PdfRenderer or an external viewer; print through PrintManager. A JVM test hashes the consent text against the iOS string.",
+      "size": "L",
+      "dependsOn": [
+        "Admin index and theme"
+      ],
+      "roleOrFlagGating": "Flag social.public-profile + admin.manage."
+    },
+    {
+      "name": "Access keys administration (platform farm)",
+      "purpose": "The platform operator mints, notes, lists, revokes and shares invitation codes.",
+      "screens": [
+        "AccessKeysAdminView"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/admin/access-keys -> {keys:[{id, code, note, createdAt, usedAt, usedByEmail, revokedAt}]}",
+        "POST /api/t/{slug}/admin/access-keys {count 1..100, note <=200} -> {keys}",
+        "POST /api/t/{slug}/admin/access-keys/{id}/revoke"
+      ],
+      "rules": [
+        "«Сподели свободните» shares the unused, unrevoked codes one per line.",
+        "Shown only on the platform farm for OWNER or ADMIN.",
+        "usedByEmail is personal data: never cache it."
+      ],
+      "iosFiles": [
+        "Agrent/Admin/AccessKeysAdminView.swift",
+        "Agrent/Admin/AccessKeysStore.swift",
+        "Agrent/Admin/AccessKeysAdminAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/AccessKeyTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "ShareLink"
+      ],
+      "androidApproach": "Compose list plus a mint dialog. Share through Intent.ACTION_SEND text/plain.",
+      "size": "S",
+      "dependsOn": [
+        "Admin index and theme"
+      ],
+      "roleOrFlagGating": "Platform farm (isPlatform) + OWNER/ADMIN; server PLATFORM_TENANT_SLUG."
+    },
+    {
+      "name": "Agro-calendar overrides (platform farm)",
+      "purpose": "Correct or add agronomic calendar windows per crop and region, with a stated basis.",
+      "screens": [
+        "CalendarOverridesView",
+        "CalendarOverrideEditor"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/admin/agro-calendar/overrides -> {overrides:[{windowId, cropKey, origin: corrected|added, window{id, kind, band, region, from MM-DD, to, title{bg}}, basis{bg}, authorRef, setAt}]}",
+        "PUT /api/t/{slug}/admin/agro-calendar/overrides {cropKey, window, basis{bg}}",
+        "DELETE /api/t/{slug}/admin/agro-calendar/overrides/{windowId}",
+        "agro calendar reads for both regions (north, south)"
+      ],
+      "rules": [
+        "agri-saas #3095; owner copy 2026-11-13; owner 2026-11-16.",
+        "A new window id is {crop}.agrent.{8 hex}.",
+        "MonthDay picker; a 'to' before 'from' wraps over New Year.",
+        "A basis text is required."
+      ],
+      "iosFiles": [
+        "Agrent/Admin/CalendarOverridesView.swift",
+        "Agrent/Admin/CalendarOverrideEditor.swift",
+        "Agrent/Admin/CalendarOverridesStore.swift",
+        "Agrent/API/CalendarOverridesAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/CalendarOverridesTests.swift",
+        "Tests/AgroCalendarTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Picker (month/day)"
+      ],
+      "androidApproach": "Compose editor with a custom month-day picker (two dropdowns), and labels formatted through the BgDate port.",
+      "size": "M",
+      "dependsOn": [
+        "Admin index and theme"
+      ],
+      "roleOrFlagGating": "Platform farm + OWNER/ADMIN."
+    },
+    {
+      "name": "Platform market-price overrides (Цени)",
+      "purpose": "The platform operator types daily prices for crops and inputs where the API feed is missing or wrong.",
+      "screens": [
+        "AdminPricesView"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/admin/market-prices/overrides -> {commodities:[{commodity, typed, api, apiFeed: ec-agrifood|world-bank|oil-bulletin|none, entryUnit, entryCurrency}]}",
+        "POST /api/t/{slug}/admin/market-prices/overrides {date, prices:[{commodity, value(Decimal)}], clientMutationId} + Idempotency-Key (same value) -> {written}",
+        "DELETE /api/t/{slug}/admin/market-prices/overrides/{commodity}"
+      ],
+      "rules": [
+        "The key is minted by CostIdempotencyKey.mint and reused on a retry.",
+        "Crops: wheat, barley, maize, sunflower, rapeseed. Inputs: urea, ammonium-nitrate, map, dap, diesel. Names go through CommodityName.",
+        "Zero and negative values are refused. A large deviation from the API price warns (diesel compares EUR/l against EUR/1000l x1000).",
+        "Values are decimals on the wire (WireDecimal), never floats.",
+        "Never sent from dev, CI or screenshots (outward-facing write)."
+      ],
+      "iosFiles": [
+        "Agrent/Admin/AdminPricesView.swift",
+        "Agrent/Admin/AdminPricesStore.swift",
+        "Agrent/API/AdminPricesAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/AdminPricesTests.swift",
+        "Tests/FixtureSeamTests.swift",
+        "Tests/WireDecimalTests.swift",
+        "Tests/CostIdempotencyTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "Decimal",
+        "TextField(.decimalPad)"
+      ],
+      "androidApproach": "Use BigDecimal end to end, serialised as a JSON number string per the WireDecimal contract. Persist the Idempotency-Key in the ViewModel until the call succeeds.",
+      "size": "M",
+      "dependsOn": [
+        "Admin index and theme"
+      ],
+      "roleOrFlagGating": "Platform farm + OWNER/ADMIN (offersPlatformPrices)."
+    },
+    {
+      "name": "Diagnostics",
+      "purpose": "A read-only instrument for the owner: resolved flags, cache freshness and the client headers this build sends.",
+      "screens": [
+        "DiagnosticsView"
+      ],
+      "endpoints": [
+        "(none; reads FeatureFlags.resolved, lastFreshAt and ClientHeader values)"
+      ],
+      "rules": [
+        "Present in Release builds.",
+        "Flags show as вкл. or изкл.; lastFreshAt is formatted through BgDate.clockSeconds; it shows the X-Agrent-Client value and x-agrent-client-version / contractVersion.",
+        "No personal data; a source test enforces this.",
+        "Hidden in the .forbidden state."
+      ],
+      "iosFiles": [
+        "Agrent/Admin/DiagnosticsView.swift",
+        "Agrent/Core/FeatureFlags.swift",
+        "Agrent/API/ClientHeader.swift"
+      ],
+      "iosTests": [
+        "Tests/FeatureFlagsTests.swift",
+        "Tests/PrivacyManifestTests.swift",
+        "Tests/ClientHeaderTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI List"
+      ],
+      "androidApproach": "A Compose list with the same rows, showing the android/<major>.<minor> header value.",
+      "size": "S",
+      "dependsOn": [
+        "Current user (/me), feature flags and per-farm role"
+      ],
+      "roleOrFlagGating": "Admin gate (not shown on 403)."
+    },
+    {
+      "name": "Notifications list (Известия)",
+      "purpose": "The open farm's 50 newest notifications, an unread count, mark-as-read, and following each notification's link.",
+      "screens": [
+        "NotificationsView"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/notifications -> bare array of up to 50 (lossy decode, never cached)",
+        "PUT /api/t/{slug}/notifications/{id} (empty body) marks one read"
+      ],
+      "rules": [
+        "#471, owner 2026-10-30.",
+        "Mark-read is optimistic; a refusal triggers a refresh.",
+        "The unread count is for the OPEN farm only and is reset at sign-out.",
+        "Skipped entirely for MECHANISATOR, because the operator lockdown refuses the route.",
+        "linkUrl: a root-relative link goes through PushLink; an absolute https link on our own host is reduced to its path; any other https link without userinfo opens in the in-app browser (InAppBrowser.opens)."
+      ],
+      "iosFiles": [
+        "Agrent/Notifications/NotificationsView.swift",
+        "Agrent/Notifications/NotificationsStore.swift",
+        "Agrent/Notifications/NotificationsAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/NotificationsTests.swift",
+        "Tests/FixtureSeamTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SFSafariViewController (in-app browser)",
+        "List"
+      ],
+      "androidApproach": "A Compose list with an optimistic read state. Open external links in a Custom Tab. Without FCM, this list plus a foreground refresh is the Android notification surface.",
+      "size": "M",
+      "dependsOn": [
+        "Push registration, permission and tap routing",
+        "Multi-farm resolution and switching"
+      ],
+      "roleOrFlagGating": "All roles except MECHANISATOR."
+    },
+    {
+      "name": "Push registration, permission and tap routing",
+      "purpose": "Register the device for push with every member farm, ask permission at the right moment, and route a tapped notification to its screen and farm.",
+      "screens": [
+        "PushInviteRow (card in Задачи / Начало)",
+        "ProfileView notifications switch",
+        "FarmGate link handling",
+        "alert «Известието не може да се отвори»"
+      ],
+      "endpoints": [
+        "POST /api/t/{slug}/push-subscriptions {platform:'IOS', deviceToken: 64 lowercase hex, environment: development|production} -> 201 (idempotent on token)",
+        "DELETE /api/t/{slug}/push-subscriptions {platform, deviceToken}"
+      ],
+      "rules": [
+        "Registration is per farm, for every member farm, and is re-synced when memberSlugs change. It is skipped on a simulator and under the UI-test seam (mayRegister).",
+        "Permission is NEVER asked at launch (owner 2026-10-14). The card in Задачи/Начало (#714) asks; a refusal opens the system Settings.",
+        "The Профил switch is per person (push.off.{userID}); the card's closed state is per device (push.cardClosed).",
+        "Foreground presentation: banner, list, sound. A tap reads userInfo['link'] into PushInbox, stamped with the session epoch.",
+        "PushLink paths, in this order (for-you before channel): /t/{slug}/notifications, /channels/for-you, /channels/{id}[?post=], /channels/{id}/posts/{postId}, /machines/{id}, /farm-tasks/{id}, /locations/{id}, /exchange/my-listings|my-interests#listing-{id}, /exchange/threads/dm/{id}, /exchange/threads/{id}; an unprefixed /farm-tasks/{id} only inFarm.",
+        "FarmGate.linkStep: the farm opens only if it is in the person's own list (here / wait / open / notYours). A cold-start tap waits for the list.",
+        "The APNs environment (development vs production) comes from the provisioning profile (#355). A sandbox token needs permission first (measured 2026-10-20, #359).",
+        "Farewell DELETEs use the bearer captured before the clear."
+      ],
+      "iosFiles": [
+        "Agrent/Core/PushRegistrar.swift",
+        "Agrent/Core/PushPermission.swift",
+        "Agrent/Core/PushLink.swift",
+        "Agrent/Core/PushInbox.swift",
+        "Agrent/Core/PushAppDelegate.swift",
+        "Agrent/Core/APNsEnvironment.swift",
+        "Agrent/API/PushAPI.swift",
+        "Agrent/Tasks/PushInviteRow.swift",
+        "Agrent/Core/FarmGate.swift"
+      ],
+      "iosTests": [
+        "Tests/PushRegistrationTests.swift",
+        "Tests/PushPermissionTests.swift",
+        "Tests/PushLinkTests.swift",
+        "Tests/APNsEnvironmentTests.swift",
+        "Tests/AppRouterTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UNUserNotificationCenter",
+        "UIApplication.registerForRemoteNotifications",
+        "UIApplicationDelegateAdaptor",
+        "embedded.mobileprovision parsing"
+      ],
+      "androidApproach": "BLOCKED ON SERVER: PushPlatform is {WEB, IOS} and push.schemas.ts accepts only platform 'IOS'; there is no FCM sender. Once the server adds ANDROID plus an FCM HTTP v1 sender: Firebase Messaging, FirebaseMessagingService.onNewToken for sync, and the POST_NOTIFICATIONS runtime permission (API 33+) requested from the same card, with shouldShowRequestPermissionRationale and a Settings intent after denial. Notification channels are needed. The notification PendingIntent carries the link to MainActivity (singleTop) and onNewIntent feeds PushInbox. PushLink parsing ports 1:1 as a pure Kotlin function with the same table tests.",
+      "size": "L",
+      "dependsOn": [
+        "Multi-farm resolution and switching",
+        "Server: ANDROID push platform + FCM transport (agri-saas)"
+      ],
+      "roleOrFlagGating": "All roles; per-person off switch."
+    }
+  ],
+  "crossCutting": [
+    "Client headers on EVERY request: iOS sends X-Agrent-Client: ios/<major>.<minor> and x-agrent-client-version: 3 (ClientHeader.contractVersion). Android must send android/<major>.<minor> (the server's KNOWN_PLATFORMS already includes 'android', src/lib/observability/usage-counter.ts) plus the contract version, through an OkHttp interceptor, with a test that fails on any unstamped request. The agrent-android skeleton sends neither today.",
+    "No HTTP disk cache (NoURLCache). The only on-disk cache is ResponseCache keyed by user + farm. Members, invites, notifications, access keys and messaging data never touch disk.",
+    "SessionReset is the single list of per-user state, guarded by a test that fails on an unregistered singleton. beginFreshSession runs it at every sign-in as well.",
+    "SessionEpoch: every async result is stamped and dropped if the session changed meanwhile.",
+    "State holds and refusal codes: ACCESS_KEY_REQUIRED (checked before terms), the terms hold, ACCOUNT_SUSPENDED, ACCOUNT_DELETION_PENDING (mutations refused), per-farm MFA_REQUIRED, 426 upgrade, 429 with Retry-After (RateLimitPause), and 409 STALE_DATA with If-Match.",
+    "UserMessage: Bulgarian error text ending with a full stop, server codes mapped to specific sentences, and UserMessage.httpText as the fallback. Port it as one Kotlin object with the same table tests.",
+    "Feature flags: absent means off; a fresh /me beats a cached one; Diagnostics shows the resolved set. Flags in this area: social.farm-registration, social.public-profile, social.channels, assistant.enabled, assistant.memory.",
+    "Role gating: MECHANISATOR operator lockdown (isOperator), permissions.canWrite/canAdmin per open farm (inFarm), 403 as a first-class forbidden state, and platform tools behind isPlatform + OWNER/ADMIN.",
+    "Retry semantics per write: invites upsert (retryable); deactivate/reactivate not idempotent (never retry, re-read); prices carry Idempotency-Key + clientMutationId; mark-read is optimistic.",
+    "Foreground return (ForegroundReturn/scenePhase): re-read /me, the farm list and the suspension state. Use ProcessLifecycleOwner ON_START on Android.",
+    "Accessibility: Dynamic Type at AX sizes (stacked layouts, padding 0, SoftHyphens for long Bulgarian words); VoiceOver announcements at high priority after screen swaps (~600 ms); Voice Control input labels Cyrillic first (A11y.Spoken / spokenNames); destructive and cancel actions labelled. On Android: fontScale up to 2.0 with non-linear scaling, live regions/paneTitle, and TalkBack/Voice Access reading the visible Cyrillic label.",
+    "Design guards to mirror: semantic Palette colours only, dates only through BgDate, commodity names through CommodityName, and the interpunct only through MetaSeparator. Mirror each guard as a source-scanning JVM test.",
+    "Outward-facing writes ship unfired: never send invites, publish a brand, mint keys or write prices from dev, CI or screenshot runs. The UI-test seam answers writes with 501. Fixtures are synthetic (no real names, ЕИК or emails; this is a public repo).",
+    "Route contract: every built path must exist in agri-saas (RouteContractTests against Tests/Contract/agri-saas-routes.txt). Android needs the same test against the same route list.",
+    "Privacy cover for admin screens (FarmProfileView privacyCover): use setRecentsScreenshotEnabled(false) or FLAG_SECURE on Android.",
+    "Haptics at defined sites (HapticSiteTests): success after save and warning on refusal. Map these to HapticFeedbackType or View.performHapticFeedback (CONFIRM/REJECT on API 30+)."
+  ],
+  "traps": [
+    {
+      "trap": "'Access keys' are invitation codes, not passkeys/WebAuthn.",
+      "evidence": "Agrent/Auth/AccessKey.swift posts {key} to /api/auth/access-key with format AGR-XXXX-XXXX (agri-saas #3463). A grep for passkey/webauthn/webcredentials finds nothing; project.yml declares only applinks:app.agrent.bg.",
+      "androidImplication": "No Credential Manager passkey work and no assetlinks.json delegate_permission/common.get_login_creds are needed. Do not plan a passkey phase on a misreading of the name."
+    },
+    {
+      "trap": "The server has no Android push transport.",
+      "evidence": "agri-saas prisma/schema/automation.prisma: enum PushPlatform { WEB IOS }. src/app-layer/schemas/push.schemas.ts: platform z.literal('IOS'). No FCM/firebase sender under src/lib or src/app-layer.",
+      "androidImplication": "Push needs a server phase first: an ANDROID enum value and migration, an FCM HTTP v1 sender, a Firebase service-account secret on the VM (a new env var needs a container recreate), and a schema arm. Until then Android can ship only the in-app notifications list."
+    },
+    {
+      "trap": "Apple sign-in cannot work from Android against today's server.",
+      "evidence": "/api/auth/native/apple verifies the identity token audience against APPLE_BUNDLE_ID (iOS bundle). /api/auth/native/start allows only provider google and microsoft-entra-id (unsupported_provider otherwise).",
+      "androidImplication": "Accounts created through Apple on iPhone (often with relay emails) are locked out on Android unless the server adds web Apple, or the person links Google/Microsoft. Measure the population before deciding."
+    },
+    {
+      "trap": "The Android skeleton's token store uses a deprecated alpha library, and backup can restore undecryptable ciphertext.",
+      "evidence": "agrent-android app/build.gradle.kts: androidx.security:security-crypto:1.1.0-alpha06; TokenStore.kt uses EncryptedSharedPreferences + MasterKey. Keystore keys do not travel in Auto Backup.",
+      "androidImplication": "Replace it with Keystore + DataStore/Tink. Exclude tokens through dataExtractionRules/fullBackupContent. Treat any decrypt failure as signed-out, never as a crash loop."
+    },
+    {
+      "trap": "A missing contract header silently opts out of the 426 gate instead of failing.",
+      "evidence": "agri-saas src/lib/api/contract-version.ts returns ok:true when x-agrent-client-version is absent. The agrent-android ApiClient.kt sets only Authorization.",
+      "androidImplication": "Android must stamp x-agrent-client-version (3, matching iOS ClientHeader.contractVersion) and X-Agrent-Client android/<maj>.<min> from day one, with a test. Otherwise a future contract bump will not reach Android users as an upgrade prompt."
+    },
+    {
+      "trap": "Refresh-token reuse revokes the whole family.",
+      "evidence": "The agrent-android ApiClient.kt comment says concurrent refreshes look like a stolen-token replay. iOS TokenStore.update(ifRefreshToken:)/clear(ifRefreshToken:) compare and swap (#289).",
+      "androidImplication": "Single-flight alone is not enough. The write must also compare and swap, so a refresh that completes after sign-out does not resurrect the session, and two processes (app + FCM service) must not refresh in parallel."
+    },
+    {
+      "trap": "/api/auth/logout is cookie-only.",
+      "evidence": "AuthClient.signOut uses POST /api/auth/native/revoke {refreshToken}, and a source guard forbids /api/auth/logout.",
+      "androidImplication": "Capture the refresh token and push credentials BEFORE clearing local state, then revoke with native/revoke. A logout call would 'succeed' while leaving the refresh family alive."
+    },
+    {
+      "trap": "Member deactivate/reactivate are not idempotent.",
+      "evidence": "Agrent/Admin/AdminStore.swift / MembersView: never retried; a replay answers 404 (measured 2026-09-22); a transport error shows 'Неясен резултат' and re-reads.",
+      "androidImplication": "OkHttp's retryOnConnectionFailure and any generic retry interceptor must be disabled for these calls."
+    },
+    {
+      "trap": "Two neighbouring PUTs have opposite null semantics.",
+      "evidence": "The farm-profile PUT sends all 11 keys + sizeHa + grainProduced with EXPLICIT nulls under If-Match (and never eik: FARM_PROFILE_EIK_NOT_EDITABLE). The farm-brand PUT sends ONLY changed fields, where null means clear.",
+      "androidImplication": "A single shared Json { explicitNulls = false } breaks the farm profile: fields cannot be cleared, or values are kept silently. Model a Patch<T> type for the brand and a full DTO for the profile, with serialiser tests for both."
+    },
+    {
+      "trap": "Signing in must not cancel a pending deletion.",
+      "evidence": "DeletionPendingView; owner ruling 2026-10-11. Only «Възстанови профила» calls DELETE /api/account/deletion.",
+      "androidImplication": "Do not auto-restore on sign-in or on a background refresh. Route to the deletion-pending screen."
+    },
+    {
+      "trap": "An ephemeral browser is a product rule, and Android cannot guarantee it.",
+      "evidence": "Owner ruling 2026-10-21 (#379): Safari's shared cookie jar let a web session choose the account; iOS sets prefersEphemeralWebBrowserSession.",
+      "androidImplication": "Ephemeral Custom Tabs / Auth Tab work only on recent Chrome; other default browsers share their cookie jar. Plan a fallback (server prompt=select_account or an accepted risk) and test with a signed-in web session."
+    },
+    {
+      "trap": "Bearer leakage through avatar URLs.",
+      "evidence": "AccountAvatar accepts root-relative /api/account/avatar/<id> with the bearer, third-party https without credentials, and rejects '//host' and '/\\'.",
+      "androidImplication": "An OkHttp/Coil interceptor that attaches Authorization for any URL starting with '/' would send the token to //evil.example, because HttpUrl.resolve treats it as another host. Compare the resolved origin with the API origin."
+    },
+    {
+      "trap": "No Android equivalent of Voice Control input labels.",
+      "evidence": "iOS attaches accessibilityInputLabels (A11y.Spoken, Cyrillic first) to every confirm/cancel action, and a CI guard enforces it.",
+      "androidImplication": "Voice Access speaks the visible text or contentDescription. Keep contentDescription identical to the visible Cyrillic label, and do not port the English alternates as descriptions, which would make TalkBack read English."
+    },
+    {
+      "trap": "The announcement API is deprecated on Android.",
+      "evidence": "iOS posts high-priority AccessibilityNotification.Announcement after a 600 ms settle (FarmGate, DeletionPendingView).",
+      "androidImplication": "View.announceForAccessibility is deprecated in recent Android. Use Compose semantics liveRegion or paneTitle and delay until the sheet or screen has settled."
+    },
+    {
+      "trap": "Push permission is a one-shot dialog on Android 13+.",
+      "evidence": "iOS asks only from the PushInviteRow card (owner 2026-10-14), never at launch, and opens Settings after a refusal.",
+      "androidImplication": "After two denials POST_NOTIFICATIONS no longer shows a dialog. Mirror the card and fall back to ACTION_APP_NOTIFICATION_SETTINGS. On Android 12 and below permission is implicit, so the card shows only the per-person switch."
+    },
+    {
+      "trap": "A per-farm identity is required, or tabs show the previous farm's data.",
+      "evidence": "FarmGate: MainTabView().id(\"\\(farm.slug)#\\(secondFactor.releases)\"). Its comment also records a loop from launch work attached to a Group child.",
+      "androidImplication": "Scope ViewModels to a farm (key() or a farm NavGraph owner) and keep farm resolution out of a LaunchedEffect that re-runs on every state change."
+    },
+    {
+      "trap": "HEIC refusal and EXIF.",
+      "evidence": "AccountPicture: HEIC refused (owner 2026-10-16); output 256x256 JPEG 0.85 with no EXIF; source at most 120 MP.",
+      "androidImplication": "The Photo Picker can return HEIF/AVIF. Decode with ImageDecoder and re-encode; Bitmap.compress drops EXIF. Bound the decode size first to avoid OOM on 100+ MP photos."
+    }
+  ],
+  "openQuestions": [
+    {
+      "question": "Sign in with Apple on Android: omit it, or ask the server to add web-based Apple sign-in?",
+      "why": "/api/auth/native/start supports only google and microsoft-entra-id, and /native/apple accepts only iOS-audience tokens. Apple-only accounts could not sign in on an Android phone.",
+      "options": [
+        "Omit Apple on Android; tell Apple-only users to link Google/Microsoft on the web",
+        "Server adds provider=apple via an Apple Services ID to /native/start, then Android reuses the Custom Tab flow",
+        "Defer until the number of Apple-only accounts is measured"
+      ],
+      "recommended": "Measure first (Account rows with provider='apple' and no other provider). If any active users are Apple-only, add the web Apple provider server-side before Android GA; otherwise omit it in v1."
+    },
+    {
+      "question": "Android push: build an FCM transport on the server now, or ship Android v1 without push?",
+      "why": "PushPlatform is {WEB, IOS}, and the schema accepts only 'IOS'. iOS treats push as core (task assignment, DMs, channel mentions).",
+      "options": [
+        "Server phase first: ANDROID enum + FCM HTTP v1 sender + Firebase project, then Android push",
+        "Ship v1 with the in-app Известия list and a foreground refresh, and add push in a later phase",
+        "UnifiedPush or an alternative distributor"
+      ],
+      "recommended": "Ship v1 without push (list + foreground refresh), and schedule a server FCM phase in parallel so Android push lands in the second phase. Firebase brings Google Play Services and a new secret on the VM."
+    },
+    {
+      "question": "Which browser fallback is acceptable when an ephemeral Custom Tab or Auth Tab is unavailable?",
+      "why": "The #379 ruling exists because a shared browser session chose the wrong account. Non-Chrome default browsers on Android ignore ephemeral mode.",
+      "options": [
+        "Accept a shared-session Custom Tab as a known risk",
+        "Server forwards prompt=select_account to Google and Entra for native starts",
+        "Require Chrome / show guidance"
+      ],
+      "recommended": "A server-side prompt=select_account for native starts, which also covers iOS edge cases, combined with ephemeral or Auth Tab where supported."
+    },
+    {
+      "question": "Deep links: custom scheme only, or also Android App Links on app.agrent.bg?",
+      "why": "iOS declares applinks:app.agrent.bg. Android App Links need https://app.agrent.bg/.well-known/assetlinks.json served by agri-saas with the release signing-certificate SHA-256 (Play App Signing key).",
+      "options": [
+        "Custom scheme bg.agrent.android only (auth callback already allowlisted)",
+        "Add App Links for shared /f/{handle} and task links, with assetlinks.json in agri-saas public/.well-known"
+      ],
+      "recommended": "Custom scheme for auth in v1. Add App Links in the phase that adds shared links, once the Play signing key exists."
+    },
+    {
+      "question": "Do the platform-only admin tools (Цени, Промоции, Календар: поправки, Ключове за достъп) belong in the Android plan?",
+      "why": "They serve only the platform farm's OWNER/ADMIN (the owner), who uses an iPhone. They are about 4 L/M features of pure parity cost.",
+      "options": [
+        "Full parity in the admin phase",
+        "Defer indefinitely; the owner uses iOS or the web",
+        "Port only Ключове за достъп (needed during closed access)"
+      ],
+      "recommended": "Defer them to a final optional phase. The rows are hidden automatically for everyone else, so parity tests only need to assert they are absent."
+    },
+    {
+      "question": "Theme: Palette tokens only, or Material You dynamic colour on Android 12+?",
+      "why": "The iOS Palette guard bans raw colours; design/tokens.json generates the themes. Dynamic colour would override the brand and the «Слънце» high-contrast palette.",
+      "options": [
+        "Palette only (generate Kotlin tokens from design/tokens.json)",
+        "Dynamic colour as an option in Тема"
+      ],
+      "recommended": "Palette only, generated from design/tokens.json, with Тема offering automatic, light and dark as on iOS."
+    },
+    {
+      "question": "Screen privacy for admin screens: FLAG_SECURE (blocks screenshots) or recents-only cover?",
+      "why": "iOS only covers the app switcher (privacyCover) and still allows screenshots. FLAG_SECURE also blocks screenshots and screen sharing, which the a11y screenshot tooling needs.",
+      "options": [
+        "setRecentsScreenshotEnabled(false) on API 33+, nothing below",
+        "FLAG_SECURE on farm profile and members",
+        "No protection"
+      ],
+      "recommended": "setRecentsScreenshotEnabled(false) on the same screens iOS covers, which matches iOS semantics. Disable it under the UI-test seam."
+    },
+    {
+      "question": "Should a restored or new phone stay signed in after an Android backup restore?",
+      "why": "The iOS Keychain item is AfterFirstUnlock (not ThisDeviceOnly), so it can migrate in encrypted backups. Android Keystore keys never migrate.",
+      "options": [
+        "Exclude tokens from backup; always sign in again",
+        "Try to migrate (impossible with Keystore-bound keys)"
+      ],
+      "recommended": "Exclude them from backup and sign in again. It is the only option that works with Keystore and avoids restored ciphertext crashes."
+    },
+    {
+      "question": "Which applicationId and package name are final?",
+      "why": "The skeleton uses applicationId 'bg.agrent' with scheme 'bg.agrent.android', while iOS is bg.agrent.app. Changing the applicationId after the first Play upload is impossible, and assetlinks/FCM are keyed on it.",
+      "options": [
+        "Keep bg.agrent",
+        "bg.agrent.app (matches iOS bundle)",
+        "bg.agrent.android (matches scheme)"
+      ],
+      "recommended": "Decide before the first Play Console upload. bg.agrent.app keeps the cross-platform identifiers uniform; the auth scheme can stay bg.agrent.android, which is already allowlisted."
+    }
+  ]
+}

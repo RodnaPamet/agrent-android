@@ -1,0 +1,1246 @@
+{
+  "summary": "The web app (agri-saas, head c001ef6, 2026-12-09) has 115 page.tsx files: 85 under /t/{slug} and 30 non-tenant. Nine are pure redirects (/account, /dashboard, /t/{slug}/issues and its 3 children, /grain/payroll, /assets/new, /machines/[assetId]); they are folded into the target pages' notes, leaving 106 pages. Against agrent-ios (head 5ace92c): 41 mirrored, 15 partial, 17 omitted by the owner's admin ruling (ROADMAP.md:899), and 33 absent. Recommendation: mirror iOS for 56 pages, plan 9 phone-plausible absences as beyond-ios-later (calendar, schemes, inventory, grain bins and yield, knowledge base, account security), and keep 41 web-only. iOS goes beyond the web in many places: assistant chat, Машини, agro and lunar calendars, the /documents library, invoice scan, «Начало» blocks, cadastre search, and account deletion. Main Android risks: «Документи» names two backends; the shared bottom-tab suffixes; no DSA reporting or person block on iOS despite Play's UGC policy; no assetlinks.json on the server; WeatherKit has no Android equivalent. The iOS ledger is stale in 9 places: 8 in PARITY.md or ROADMAP.md, plus one AppSurface.swift comment.",
+  "pageCount": 106,
+  "pages": [
+    {
+      "route": "/",
+      "title": "Agrent (landing page)",
+      "purpose": "Public landing page for anonymous visitors. A signed-in visitor is redirected to /tenants.",
+      "audience": "public",
+      "iosStatus": "absent",
+      "iosEvidence": "agrent-ios:Agrent/AgrentApp.swift opens straight to SignInView; there is no marketing or landing screen.",
+      "androidRecommendation": "web-only",
+      "notes": "Not a pure redirect: it renders a landing page for anonymous visitors. src/app/page.tsx."
+    },
+    {
+      "route": "/accept-terms",
+      "title": "Преди да продължите",
+      "purpose": "Records terms acceptance for a person whose account has none, typically a first-time Google sign-in created by the NextAuth adapter. The Edge holds an unconsented session here.",
+      "audience": "operator (any signed-in person)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Auth/TermsAcceptanceView.swift",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Android needs the same gate before any farm screen loads."
+    },
+    {
+      "route": "/access-key",
+      "title": "Ключ за достъп",
+      "purpose": "Gate where a signed-in person enters an access key before reaching a farm.",
+      "audience": "operator (any signed-in person)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Auth/AccessKeyView.swift",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Keys are minted on /t/{slug}/admin/access-keys (platform farm only)."
+    },
+    {
+      "route": "/account/profile",
+      "title": "Вашият профил",
+      "purpose": "Person-level settings: avatar upload, name edit (PATCH /api/account/profile), feedback preferences, assistant memory, past assistant conversations, and the channel digest opt-in (shown only while channels are on).",
+      "audience": "operator (any signed-in person)",
+      "iosStatus": "partial",
+      "iosEvidence": "agrent-ios:Agrent/Account/ProfileView.swift (picture, «Изход», «Стопанства», «Добави стопанство»), Agrent/Assistant/AssistantMemoryView.swift, Agrent/Channels/ChannelDigest.swift. Tests/Contract/app-routes.txt has /api/account/avatar, /assistant-memory, /assistant-conversations and /channel-digest, but not /api/account/profile. PARITY.md:1524-1528 lists name editing as not ported.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Redirect folded in: /account goes to /account/profile. The PARITY precondition for name editing (the route being in openapi.json) is now met; see parityLedgerDrift. Android can add name editing at no contract risk."
+    },
+    {
+      "route": "/account/security",
+      "title": "Сигурност на акаунта",
+      "purpose": "Password change (POST /api/auth/change-password) and «Моите устройства», a per-session device list with single-session revoke (GET/DELETE /api/account/sessions, #3271).",
+      "audience": "operator (any signed-in person)",
+      "iosStatus": "absent",
+      "iosEvidence": "agrent-ios:Tests/Contract/app-routes.txt has neither /api/auth/change-password nor /api/account/sessions. PARITY.md:1526-1528: «Сигурност» (password change) is for credential accounts; this app signs in through the browser.",
+      "androidRecommendation": "beyond-ios-later",
+      "notes": "Password change is moot for an OAuth-only client. The device list is not: revoking a lost phone from the phone in hand is a mobile use case, and it is the only route that revokes one session rather than all of them. PARITY's reasoning predates #3271."
+    },
+    {
+      "route": "/cookies",
+      "title": "Политика за бисквитките",
+      "purpose": "Cookie policy.",
+      "audience": "public",
+      "iosStatus": "absent",
+      "iosEvidence": "No iOS screen; no reference found in agrent-ios:Agrent.",
+      "androidRecommendation": "web-only",
+      "notes": "Link out from the Android settings if legal asks for it."
+    },
+    {
+      "route": "/dsa-contact",
+      "title": "Звено за контакт за органи и потребители",
+      "purpose": "DSA Art 11/12 single point of contact. Renders a mailto: once DSA_CONTACT_EMAIL is set; it is set in production.",
+      "audience": "public",
+      "iosStatus": "absent",
+      "iosEvidence": "No iOS screen found in agrent-ios:Agrent.",
+      "androidRecommendation": "web-only",
+      "notes": "A link out from Android settings or the report dialog is enough."
+    },
+    {
+      "route": "/f/[handle]",
+      "title": "Public farm profile",
+      "purpose": "Public projection of a published farm (PublicFarmProfile). A private profile and a missing one return the same 404.",
+      "audience": "public",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/PublicFarm/PublicFarmView.swift; AppRoute.publicFarm. agri-saas:src/lib/ios/app-site-association.ts claims /f/* (and excludes /f/*/opengraph-image first).",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Android needs an assetlinks.json on the server to claim /f/*; see traps."
+    },
+    {
+      "route": "/forgot-password",
+      "title": "Forgot password",
+      "purpose": "Issues a password-reset email (enumeration-safe).",
+      "audience": "public",
+      "iosStatus": "absent",
+      "iosEvidence": "agrent-ios:Agrent/AgrentApp.swift SignInView offers only Google, Microsoft and Apple; there is no credentials sign-in, so no reset flow.",
+      "androidRecommendation": "web-only",
+      "notes": "Becomes relevant only if Android adds email/password sign-in (open question)."
+    },
+    {
+      "route": "/invite/[token]",
+      "title": "Invite acceptance",
+      "purpose": "Accepts a farm invitation from the emailed link.",
+      "audience": "public (invitee)",
+      "iosStatus": "absent",
+      "iosEvidence": "agri-saas:src/lib/ios/app-site-association.ts deliberately does not claim /invite/*, so the link always opens the web.",
+      "androidRecommendation": "web-only",
+      "notes": "An OAuth sign-in whose IdP-verified email matches a pending invite provisions the membership anyway, so an Android user can accept by simply signing in."
+    },
+    {
+      "route": "/invite/org/[token]",
+      "title": "Organisation invite acceptance",
+      "purpose": "Accepts an organisation (portfolio) invitation.",
+      "audience": "public (invitee)",
+      "iosStatus": "absent",
+      "iosEvidence": "No org surface in agrent-ios:Agrent.",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/library",
+      "title": "Вдъхновение",
+      "purpose": "Inspiration library (books and articles). Non-tenant on purpose so a MECHANISATOR can reach it. Gated on flag library.enabled.",
+      "audience": "operator (incl. MECHANISATOR)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Library/InspirationView.swift; AppMenu «Вдъхновение» row (flag).",
+      "androidRecommendation": "mirror-ios",
+      "notes": "The web sidebar links it as a raw non-tenant href inside the «Пазар» section."
+    },
+    {
+      "route": "/library/[slug]",
+      "title": "Вдъхновение (item)",
+      "purpose": "One library item.",
+      "audience": "operator (incl. MECHANISATOR)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Library/InspirationView.swift",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/login",
+      "title": "Login",
+      "purpose": "Sign-in: Google, Microsoft Entra, Apple and email/password credentials.",
+      "audience": "public",
+      "iosStatus": "partial",
+      "iosEvidence": "agrent-ios:Agrent/AgrentApp.swift SignInView: «Вход с Google», «Вход с Microsoft», «Вход с Apple» only; ASWebAuthenticationSession with prefersEphemeralWebBrowserSession = true.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Credentials sign-in is web-only today; see open questions."
+    },
+    {
+      "route": "/no-tenant",
+      "title": "Все още нямате достъп",
+      "purpose": "Shown to a signed-in person with no farm membership; advises asking an administrator for an invite.",
+      "audience": "operator (any signed-in person)",
+      "iosStatus": "partial",
+      "iosEvidence": "agrent-ios:Agrent/Core/FarmGate.swift routes a farmless person to Agrent/Account/FarmWizardView.swift.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "iOS offers creating a farm instead of only telling the person to ask for an invite."
+    },
+    {
+      "route": "/org/[orgSlug]",
+      "title": "Преглед на портфолиото",
+      "purpose": "Organisation portfolio overview across member farms.",
+      "audience": "organisation admin (ORG_ADMIN)",
+      "iosStatus": "absent",
+      "iosEvidence": "No /org path in agrent-ios:Tests/Contract/app-routes.txt and no org surface in Agrent/.",
+      "androidRecommendation": "web-only",
+      "notes": "Portfolio management is a desk activity."
+    },
+    {
+      "route": "/org/[orgSlug]/audit",
+      "title": "Одитен дневник",
+      "purpose": "Organisation-level audit log.",
+      "audience": "organisation admin (ORG_ADMIN)",
+      "iosStatus": "absent",
+      "iosEvidence": "No /org path in agrent-ios:Tests/Contract/app-routes.txt and no org surface in Agrent/.",
+      "androidRecommendation": "web-only",
+      "notes": "Portfolio management is a desk activity."
+    },
+    {
+      "route": "/org/[orgSlug]/evidence",
+      "title": "Overdue evidence (organisation)",
+      "purpose": "Overdue evidence across the portfolio's farms.",
+      "audience": "organisation admin (ORG_ADMIN)",
+      "iosStatus": "absent",
+      "iosEvidence": "No /org path in agrent-ios:Tests/Contract/app-routes.txt and no org surface in Agrent/.",
+      "androidRecommendation": "web-only",
+      "notes": "Portfolio management is a desk activity."
+    },
+    {
+      "route": "/org/[orgSlug]/grain",
+      "title": "Grain portfolio",
+      "purpose": "Grain position across the portfolio's farms.",
+      "audience": "organisation admin (ORG_ADMIN)",
+      "iosStatus": "absent",
+      "iosEvidence": "No /org path in agrent-ios:Tests/Contract/app-routes.txt and no org surface in Agrent/.",
+      "androidRecommendation": "web-only",
+      "notes": "Portfolio management is a desk activity."
+    },
+    {
+      "route": "/org/[orgSlug]/members",
+      "title": "Членове на организацията",
+      "purpose": "Organisation members and roles.",
+      "audience": "organisation admin (ORG_ADMIN)",
+      "iosStatus": "absent",
+      "iosEvidence": "No /org path in agrent-ios:Tests/Contract/app-routes.txt and no org surface in Agrent/.",
+      "androidRecommendation": "web-only",
+      "notes": "Portfolio management is a desk activity."
+    },
+    {
+      "route": "/org/[orgSlug]/tenants",
+      "title": "Състояние на наемателите",
+      "purpose": "Health of each farm in the organisation.",
+      "audience": "organisation admin (ORG_ADMIN)",
+      "iosStatus": "absent",
+      "iosEvidence": "No /org path in agrent-ios:Tests/Contract/app-routes.txt and no org surface in Agrent/.",
+      "androidRecommendation": "web-only",
+      "notes": "Portfolio management is a desk activity."
+    },
+    {
+      "route": "/org/[orgSlug]/tenants/new",
+      "title": "New farm in organisation",
+      "purpose": "Creates a farm under the organisation.",
+      "audience": "organisation admin (ORG_ADMIN)",
+      "iosStatus": "absent",
+      "iosEvidence": "No /org path in agrent-ios:Tests/Contract/app-routes.txt and no org surface in Agrent/.",
+      "androidRecommendation": "web-only",
+      "notes": "Portfolio management is a desk activity."
+    },
+    {
+      "route": "/privacy",
+      "title": "Политика за поверителност",
+      "purpose": "Privacy notice, including the Art 15 export and Art 17 deletion paragraphs.",
+      "audience": "public",
+      "iosStatus": "partial",
+      "iosEvidence": "iOS opens the web page in an in-app browser rather than rendering it natively.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "The notice promises export and deletion «от настройките»; see traps."
+    },
+    {
+      "route": "/reset-password",
+      "title": "Reset password",
+      "purpose": "Consumes a password-reset token.",
+      "audience": "public",
+      "iosStatus": "absent",
+      "iosEvidence": "No credentials flow on iOS (Agrent/AgrentApp.swift SignInView).",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/start",
+      "title": "Registration (/start)",
+      "purpose": "Six-step self-registration plus farm creation. Gated on flag social.farm-registration.",
+      "audience": "public",
+      "iosStatus": "partial",
+      "iosEvidence": "agrent-ios:Agrent/Account/FarmWizardView.swift covers the farm-creation steps (3-6); account creation is OAuth sign-in rather than a form.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/suspended",
+      "title": "Достъпът до профила Ви е спрян",
+      "purpose": "Shown to a suspended account (P5.9).",
+      "audience": "operator (any signed-in person)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Auth/SuspendedView.swift; Agrent/Auth/DeletionPendingView.swift covers the related deletion-pending state.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/tenants",
+      "title": "Изберете работно пространство",
+      "purpose": "Farm picker. Redirects when the person has 0 or 1 memberships.",
+      "audience": "operator (any signed-in person)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Account/ProfileView.swift «Стопанства» list (/api/me/farms).",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Partly a redirect: at 0 or 1 memberships it never renders."
+    },
+    {
+      "route": "/terms",
+      "title": "Условия за ползване",
+      "purpose": "Terms of use.",
+      "audience": "public",
+      "iosStatus": "partial",
+      "iosEvidence": "Opened in an in-app browser.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/access-reviews",
+      "title": "Прегледи на достъп",
+      "purpose": "Periodic access reviews (Epic G-4, a GRC remnant).",
+      "audience": "farm admin",
+      "iosStatus": "absent",
+      "iosEvidence": "Not in agrent-ios:Tests/Contract/app-routes.txt.",
+      "androidRecommendation": "web-only",
+      "notes": "No nav entry: its only outside link is the BackAffordance label map."
+    },
+    {
+      "route": "/t/{slug}/access-reviews/[reviewId]",
+      "title": "Преглед на достъп",
+      "purpose": "One access review.",
+      "audience": "farm admin",
+      "iosStatus": "absent",
+      "iosEvidence": "Not built on iOS.",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin",
+      "title": "Администрация",
+      "purpose": "Admin hub linking to members, roles, API keys, billing, SSO, SCIM, Entra, integrations, modules, farm profile, public profile, usage, security and MFA, notifications, ledger integrity, the audit log, and a «Тема» toggle.",
+      "audience": "farm admin",
+      "iosStatus": "partial",
+      "iosEvidence": "agrent-ios:Agrent/Admin/AdminView.swift sections: Профил, Тема, then if allowed Стопанство, Публичен профил (flag), platform-farm rows (Цени, Промоции, Календар поправки, Ключове за достъп), then Долна лента, Потребители, Диагностика.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "iOS chose this subset deliberately; see agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)."
+    },
+    {
+      "route": "/t/{slug}/admin/access-keys",
+      "title": "Ключове за достъп",
+      "purpose": "Platform console for minting and revoking access keys.",
+      "audience": "platform admin",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Admin/AccessKeysAdminView.swift (AdminView row shown on the platform farm only).",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Calls notFound() unless tenant.isPlatformTenant. Android could defer it; the owner is the only user."
+    },
+    {
+      "route": "/t/{slug}/admin/api-keys",
+      "title": "API ключове",
+      "purpose": "Tenant API key management.",
+      "audience": "farm admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/audit-log",
+      "title": "Одитна пътека",
+      "purpose": "Tenant audit log (hash-chained).",
+      "audience": "farm admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/entra",
+      "title": "Съпоставяне на достъп в Entra",
+      "purpose": "Entra group-to-role mapping.",
+      "audience": "farm admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/integrations/sharepoint-health",
+      "title": "SharePoint health",
+      "purpose": "SharePoint integration diagnostics.",
+      "audience": "farm admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/ledger-integrity",
+      "title": "Цялост на регистъра",
+      "purpose": "Audit-chain integrity verification.",
+      "audience": "farm admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/modules",
+      "title": "Модули",
+      "purpose": "Turns tenant modules on and off (EXCHANGE, grain, planning and others).",
+      "audience": "farm admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/notifications",
+      "title": "Известия (admin)",
+      "purpose": "Tenant notification settings.",
+      "audience": "farm admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/rbac",
+      "title": "Роли и достъп",
+      "purpose": "Role and permission matrix.",
+      "audience": "farm admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/roles",
+      "title": "Персонализирани роли",
+      "purpose": "Custom roles (TenantCustomRole).",
+      "audience": "farm admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/security",
+      "title": "Сигурност и MFA",
+      "purpose": "Tenant security policy: session caps and MFA requirement.",
+      "audience": "farm admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/billing",
+      "title": "Плащане",
+      "purpose": "Stripe plan and billing portal.",
+      "audience": "farm admin (OWNER)",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": "Store payment rules (App Store 3.1.1, Google Play Payments policy) make this web-only anyway."
+    },
+    {
+      "route": "/t/{slug}/admin/scim",
+      "title": "SCIM осигуряване",
+      "purpose": "SCIM token management. Dormant: 404 while flag auth.scim is off (owner ruling 2026-11-18).",
+      "audience": "farm admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/sso",
+      "title": "SSO и идентичност",
+      "purpose": "Tenant SAML/OIDC SSO. Dormant: 404 while flag auth.tenant-sso is off.",
+      "audience": "farm admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/companies",
+      "title": "Доставчици",
+      "purpose": "Platform console for the promotion vendors catalogue.",
+      "audience": "platform admin",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Promotions/AdminCompaniesView.swift (platform farm only).",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/farm-claims",
+      "title": "Потвърждаване",
+      "purpose": "Platform review of farm identity claims. Verification takes the ЕИК the reviewer typed after an independent register lookup; dispute takes a reason.",
+      "audience": "platform admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": "The input shape (typed ЕИК) rules out a one-tap approve control by design (CLAUDE.md, farm-claim console section)."
+    },
+    {
+      "route": "/t/{slug}/admin/farm-profile",
+      "title": "Профил на стопанството",
+      "purpose": "Farm identity: name, ЕИК, address.",
+      "audience": "farm admin",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Admin/FarmProfileView.swift",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/feature-flags",
+      "title": "Функции",
+      "purpose": "Platform feature-flag and cohort console.",
+      "audience": "platform admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/integrations",
+      "title": "Интеграции",
+      "purpose": "Google Drive, SharePoint and other integrations.",
+      "audience": "farm admin",
+      "iosStatus": "partial",
+      "iosEvidence": "agrent-ios:Agrent/Documents/GoogleDriveConnect.swift (Google Drive connect only, from «Документи»); app-routes.txt has /admin/integrations/google/connect.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Only the Drive connect that iOS «Документи» needs is mirrored."
+    },
+    {
+      "route": "/t/{slug}/admin/market-prices",
+      "title": "Цени",
+      "purpose": "Platform console for the global market-price catalogue.",
+      "audience": "platform admin",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Admin/AdminPricesView.swift (platform farm only).",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/members",
+      "title": "Членове и роли",
+      "purpose": "Members, roles and invitations.",
+      "audience": "farm admin",
+      "iosStatus": "partial",
+      "iosEvidence": "agrent-ios:Agrent/Admin/MembersView.swift, Agrent/Admin/AdminStore.swift: invite with a role, deactivate and reactivate, invites list. app-routes.txt has /admin/invites, /admin/members, /deactivate, /reactivate, and no role-change path.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Changing an existing member's role stays on the web."
+    },
+    {
+      "route": "/t/{slug}/admin/moderation",
+      "title": "Сигнали",
+      "purpose": "Platform DSA moderation console: notice triage and statements of reasons.",
+      "audience": "platform admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/promotions",
+      "title": "Промоции (управление)",
+      "purpose": "Platform console for promotions.",
+      "audience": "platform admin",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Promotions/AdminPromotionsView.swift (platform farm only).",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/public-profile",
+      "title": "Публичен профил",
+      "purpose": "Starts and publishes the farm's public brand at /f/{handle}. Gated on flag social.public-profile.",
+      "audience": "farm admin",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Admin/PublicProfileView.swift, PublicProfileEditView.swift, PublishConsentSheet.swift.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/admin/usage",
+      "title": "Използване",
+      "purpose": "Platform usage console.",
+      "audience": "platform admin",
+      "iosStatus": "omitted-by-ruling",
+      "iosEvidence": "agrent-ios:ROADMAP.md:899 «Nothing else from the admin panel.» (Phase 4 admin subset, owner scope ruling 2026-09-21, ROADMAP.md:3-5 / PARITY.md:9-18)",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/assets",
+      "title": "Активи на фермата",
+      "purpose": "Asset register: machinery and equipment, with create.",
+      "audience": "farm admin / operator",
+      "iosStatus": "partial",
+      "iosEvidence": "agrent-ios:Agrent/Machines/MachinesAPI.swift reads /api/t/{slug}/assets only to hang GPS trackers off machinery; Agrent/Machines/MachinesView.swift («Машини», canAdmin only) shows machines live. There is no asset create or edit.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Redirect folded in: /assets/new goes to /assets?create=1. The full register (create, edit, maintenance) is a plausible later phone feature."
+    },
+    {
+      "route": "/t/{slug}/assets/[id]",
+      "title": "Asset detail",
+      "purpose": "Asset detail with Maintenance, linked tasks and attached evidence tabs.",
+      "audience": "farm admin / operator",
+      "iosStatus": "partial",
+      "iosEvidence": "agrent-ios:Agrent/Machines/MachineLinkView.swift opens a tracked machine's day (route, worked parcels). There are no maintenance or evidence tabs.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Redirect folded in: /machines/[assetId] is a client redirect here. The #2948 stage-5 machine alert push links to /t/{slug}/machines/{assetId}, which iOS maps to MachineLinkView."
+    },
+    {
+      "route": "/t/{slug}/auth/mfa",
+      "title": "Потвърдете самоличността си",
+      "purpose": "MFA challenge during sign-in.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Auth/FarmSecondFactor.swift, Agrent/Auth/SecondFactorView.swift (verify in-session).",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/calendar",
+      "title": "Земеделски календар (nav «График»)",
+      "purpose": "Month view merging evidence, tasks, lease dates, contracts, plantings, agro signals, AgriEvents, news-derived events and support-scheme windows.",
+      "audience": "operator",
+      "iosStatus": "absent",
+      "iosEvidence": "No /calendar in agrent-ios:Tests/Contract/app-routes.txt. iOS «Календари» (Agrent/Calendars/AgroCalendarView.swift, Agrent/Lunar/LunarCalendarView.swift) reads /api/agro-calendar and /api/lunar, which are different sources.",
+      "androidRecommendation": "beyond-ios-later",
+      "notes": "Same word, different screens; see traps."
+    },
+    {
+      "route": "/t/{slug}/channels",
+      "title": "Канали",
+      "purpose": "Channel directory and feed. Gated on flag social.channels (enabled in production since 2026-11-13).",
+      "audience": "operator (incl. MECHANISATOR)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Channels/ChannelsView.swift; AppMenu «Канали» row for every role.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/channels/[channelId]",
+      "title": "Канал",
+      "purpose": "One channel's feed, composer, join and leave.",
+      "audience": "operator (incl. MECHANISATOR)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Channels/ChannelsView.swift, Agrent/Channels/ChannelThreadView.swift; mute via /channels/{id}/mute.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/channels/[channelId]/posts/[postId]",
+      "title": "Публикация (permalink)",
+      "purpose": "Post permalink: the destination of mention and reply pushes since #3030.",
+      "audience": "operator (incl. MECHANISATOR)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Channels/ChannelLinkView.swift; AppRoute.channelID(post).",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/channels/for-you",
+      "title": "За Вас",
+      "purpose": "Mentions and replies addressed to the person.",
+      "audience": "operator (incl. MECHANISATOR)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Channels/ForYouView.swift (/api/social/activity).",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/climate",
+      "title": "Климат",
+      "purpose": "Weather from server-side Open-Meteo observations (WeatherObservation), a spray-window verdict and a Meteobot embed.",
+      "audience": "operator",
+      "iosStatus": "partial",
+      "iosEvidence": "agrent-ios:Agrent/Weather/WeatherSource.swift (AppleWeatherSource, WeatherKit) plus Open-Meteo wind, pressure and cloud layers on the block map. No /climate in app-routes.txt, so no server spray window.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "WeatherKit does not exist on Android; see traps."
+    },
+    {
+      "route": "/t/{slug}/dashboard",
+      "title": "Табло",
+      "purpose": "Farm dashboard.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Dashboard/DashboardView.swift «Начало», pinned first in the bar. PARITY.md:1770-1838 records its blocks as an owner divergence with no web equivalent.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Redirect folded in: the non-tenant /dashboard goes to /t/{default}/dashboard. Mirror the iOS «Начало», not the web «Табло»."
+    },
+    {
+      "route": "/t/{slug}/diagnostics/offline",
+      "title": "Офлайн диагностика",
+      "purpose": "PWA instrument: IndexedDB outbox counts, storage persistence, receipts. MECHANISATOR-allowed.",
+      "audience": "operator (incl. MECHANISATOR)",
+      "iosStatus": "absent",
+      "iosEvidence": "agrent-ios:Agrent/Admin/DiagnosticsView.swift is the app's own diagnostics, not this PWA outbox view.",
+      "androidRecommendation": "web-only",
+      "notes": "It inspects the browser's IndexedDB; an Android client needs its own equivalent for its own outbox."
+    },
+    {
+      "route": "/t/{slug}/evidence",
+      "title": "Документи",
+      "purpose": "Evidence records (compliance documents, uploads, review).",
+      "audience": "operator",
+      "iosStatus": "absent",
+      "iosEvidence": "No /evidence in agrent-ios:Tests/Contract/app-routes.txt. iOS «Документи» (Agrent/Documents/DocumentsView.swift, AppSurface documents) is a different backend: /api/t/{slug}/documents.",
+      "androidRecommendation": "web-only",
+      "notes": "Same Bulgarian noun, different data; see traps and open questions."
+    },
+    {
+      "route": "/t/{slug}/exchange",
+      "title": "Борса",
+      "purpose": "Marketplace listings: browse, map, create. Gated on the EXCHANGE module.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Exchange/ExchangeView.swift (sections Обяви / Моите обяви / Моите заявки / Съобщения, PARITY.md:309-330).",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Web mounts ReportButton on listings; iOS has no report control. See traps."
+    },
+    {
+      "route": "/t/{slug}/exchange/my-interests",
+      "title": "Моите заявки",
+      "purpose": "Listings the farm has enquired on.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Exchange/ExchangeView.swift «Моите заявки».",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/exchange/my-listings",
+      "title": "Моите обяви",
+      "purpose": "The farm's own listings, with withdraw (undo toast).",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Exchange/ExchangeView.swift «Моите обяви».",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/exchange/threads",
+      "title": "Съобщения",
+      "purpose": "The one inbox: exchange threads plus direct messages (?source=dm). Gate is a disjunction: the EXCHANGE module OR flag social.direct-messages.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Exchange/ExchangeInboxScreen.swift; AppRoute.exchangeInbox.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/exchange/threads/[threadId]",
+      "title": "Разговор (борса)",
+      "purpose": "One exchange thread with the farm-level block «Блокирай купувача», the person block, and a report per message.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Exchange/ConversationView.swift («Блокирай» = /exchange/threads/{id}/block, the farm-level block).",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Web also offers BlockPersonButton and ReportButton here; iOS calls no /api/social/blocks or /api/social/reports."
+    },
+    {
+      "route": "/t/{slug}/exchange/threads/dm/[conversationId]",
+      "title": "Директно съобщение",
+      "purpose": "One direct-message conversation. Static dm/ segment beside [threadId].",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/DirectMessages/DirectConversationView.swift; AppRoute.directConversation.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Web offers report per message and person block; iOS does not."
+    },
+    {
+      "route": "/t/{slug}/farm-risk",
+      "title": "Риск",
+      "purpose": "Sentinel vegetation readings per parcel and the insurer ask.",
+      "audience": "operator (incl. MECHANISATOR on iOS)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/FarmRisk/FarmRiskView.swift; AppSurface farmRisk (allowed for MECHANISATOR); orthophoto behind flag agro.orthophoto (PARITY.md:1704-1729).",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/farm-tasks",
+      "title": "Задачи",
+      "purpose": "Farm task list.",
+      "audience": "operator (incl. MECHANISATOR)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Tasks/TasksListView.swift; in the menu, not the bar, because «Начало» is pinned (PARITY.md:1770-1838).",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Redirects folded in: /issues, /issues/dashboard and /issues/new all go to /farm-tasks."
+    },
+    {
+      "route": "/t/{slug}/farm-tasks/[taskId]",
+      "title": "Задача",
+      "purpose": "Task detail.",
+      "audience": "operator (incl. MECHANISATOR)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Tasks/TaskDetailView.swift",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Redirect folded in: /issues/[issueId] goes to /farm-tasks/[id]."
+    },
+    {
+      "route": "/t/{slug}/field/[taskId]",
+      "title": "Field operation",
+      "purpose": "Offline spray-line marking for a field operation; publishes the VAPID key.",
+      "audience": "operator (incl. MECHANISATOR)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Tasks/FieldOperationSection.swift inside TaskDetailView.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "On iOS it is a section of the task, not its own page."
+    },
+    {
+      "route": "/t/{slug}/grain/bins",
+      "title": "Силози",
+      "purpose": "Grain bin (silo) register and levels.",
+      "audience": "operator",
+      "iosStatus": "absent",
+      "iosEvidence": "No grain/bins in agrent-ios:Tests/Contract/app-routes.txt.",
+      "androidRecommendation": "beyond-ios-later",
+      "notes": "Reading or adjusting a silo level at the silo is a phone use case."
+    },
+    {
+      "route": "/t/{slug}/grain/bins/[binId]",
+      "title": "Силоз",
+      "purpose": "One bin's movements.",
+      "audience": "operator",
+      "iosStatus": "absent",
+      "iosEvidence": "Not built on iOS.",
+      "androidRecommendation": "beyond-ios-later",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/grain/calculator",
+      "title": "Калкулатор за зърно",
+      "purpose": "Grain margin calculator.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Calculator/CalculatorView.swift; AppSurface calculator /grain/calculator.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/grain/contracts",
+      "title": "Договори",
+      "purpose": "Grain sales contract register.",
+      "audience": "farm admin / operator",
+      "iosStatus": "absent",
+      "iosEvidence": "No grain/contracts in app-routes.txt.",
+      "androidRecommendation": "web-only",
+      "notes": "A desk register."
+    },
+    {
+      "route": "/t/{slug}/grain/costs",
+      "title": "Разходи",
+      "purpose": "Cost entries (all categories, incl. payroll).",
+      "audience": "operator",
+      "iosStatus": "partial",
+      "iosEvidence": "agrent-ios:inside Калкулатор: app-routes.txt has /grain/costs, /batch, /defaults, /invoice-scan, /summary, /{costEntryId}.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "Redirect folded in: /grain/payroll goes to /grain/costs?category=PAYROLL. iOS also scans invoices into costs, which the web lacks."
+    },
+    {
+      "route": "/t/{slug}/grain/yield",
+      "title": "Добив",
+      "purpose": "Yield records per field and season.",
+      "audience": "operator",
+      "iosStatus": "absent",
+      "iosEvidence": "No yield-records path in app-routes.txt.",
+      "androidRecommendation": "beyond-ios-later",
+      "notes": "Harvest yields are recorded at the field."
+    },
+    {
+      "route": "/t/{slug}/inventory",
+      "title": "Складова наличност",
+      "purpose": "Inventory lots: stock receipt, moves, blends.",
+      "audience": "operator",
+      "iosStatus": "absent",
+      "iosEvidence": "No inventory path in app-routes.txt.",
+      "androidRecommendation": "beyond-ios-later",
+      "notes": "Receiving stock at the warehouse is a phone task. The journal treatment form already deducts stock on both clients."
+    },
+    {
+      "route": "/t/{slug}/journal",
+      "title": "Земеделски дневник (nav «Дневник»)",
+      "purpose": "БАБХ field journal (ДНЕВНИК), cursor-paginated, with the treatment farm-record PDF.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Journal/JournalListView.swift; AppSurface journal.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/journal/[id]",
+      "title": "Запис в дневника",
+      "purpose": "One journal entry.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Journal/JournalDetailView.swift",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/knowledge",
+      "title": "База знания",
+      "purpose": "Knowledge base articles.",
+      "audience": "operator",
+      "iosStatus": "absent",
+      "iosEvidence": "app-routes.txt has only /knowledge/soil-guide.",
+      "androidRecommendation": "beyond-ios-later",
+      "notes": "Reading an article in the field is plausible; iOS reaches the same corpus only through the assistant."
+    },
+    {
+      "route": "/t/{slug}/knowledge/[id]",
+      "title": "Статия",
+      "purpose": "One knowledge article.",
+      "audience": "operator",
+      "iosStatus": "absent",
+      "iosEvidence": "Not built on iOS.",
+      "androidRecommendation": "beyond-ios-later",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/knowledge/satellite",
+      "title": "Satellite guide",
+      "purpose": "Explains vegetation indices.",
+      "audience": "operator",
+      "iosStatus": "partial",
+      "iosEvidence": "agrent-ios:Agrent/Locations/IndexExplainerView.swift explains the indices shown on the map.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/knowledge/soil",
+      "title": "Почва",
+      "purpose": "Soil guide.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Knowledge/SoilGuide.swift (/knowledge/soil-guide); AppMenu «Почва».",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/locations",
+      "title": "Карта",
+      "purpose": "Blocks (Location) map and list.",
+      "audience": "operator (incl. MECHANISATOR)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Locations/LocationsView.swift; AppSurface locations «Карта».",
+      "androidRecommendation": "mirror-ios",
+      "notes": "iOS also shows «Намирате се в» (device location), which the web lacks (PARITY.md:1840)."
+    },
+    {
+      "route": "/t/{slug}/locations/[locationId]",
+      "title": "Блок",
+      "purpose": "One block: map (default tab), parcels, cadastre overlay.",
+      "audience": "operator (incl. MECHANISATOR)",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Locations/ParcelMapView.swift; AppRoute.location/locationID.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/my-work",
+      "title": "Моята работа",
+      "purpose": "MECHANISATOR's own work list.",
+      "audience": "MECHANISATOR",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Mechanisator/MechanisatorHomeView.swift: one screen instead of tabs (owner 2026-10-29, PARITY.md:1759-1768).",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/news",
+      "title": "Новини",
+      "purpose": "Agricultural news.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Trends/NewsView.swift; topic preferences via /api/me/news-preferences.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/notifications",
+      "title": "Известия",
+      "purpose": "Notification centre.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Notifications/NotificationsView.swift. PARITY.md:1731-1741: not for a MECHANISATOR yet, matching the web lockdown.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/offers",
+      "title": "Промоции",
+      "purpose": "Supplier promotions shown to the farm.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Promotions/PromotionsView.swift; AppSurface promotions /offers.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/onboarding",
+      "title": "Завършете настройката си",
+      "purpose": "Setup wizard: COMPANY_PROFILE and TEAM_SETUP steps.",
+      "audience": "farm admin",
+      "iosStatus": "partial",
+      "iosEvidence": "agrent-ios:Agrent/Account/FarmWizardView.swift (farm profile) and Agrent/Admin/MembersView.swift (team).",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/parcels/[parcelId]",
+      "title": "История (breadcrumb Парцели)",
+      "purpose": "Parcel history: crop seasons, operations, weeds.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Locations/ParcelHistoryView.swift; AppRoute.parcelHistory.",
+      "androidRecommendation": "mirror-ios",
+      "notes": "iOS adds parcel comments and the 14/30/60-day analysis history, which the web lacks."
+    },
+    {
+      "route": "/t/{slug}/planning",
+      "title": "Планиране на култури",
+      "purpose": "Crop plan list.",
+      "audience": "farm admin / operator",
+      "iosStatus": "absent",
+      "iosEvidence": "No planning path in app-routes.txt.",
+      "androidRecommendation": "web-only",
+      "notes": "Season planning is a desk activity."
+    },
+    {
+      "route": "/t/{slug}/planning/[cropPlanId]",
+      "title": "План",
+      "purpose": "Gantt planting board.",
+      "audience": "farm admin / operator",
+      "iosStatus": "absent",
+      "iosEvidence": "Not built on iOS.",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/planning/seasons",
+      "title": "Сезони",
+      "purpose": "Season definitions.",
+      "audience": "farm admin",
+      "iosStatus": "absent",
+      "iosEvidence": "Not built on iOS.",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/rent",
+      "title": "Ренти",
+      "purpose": "Parcel leases and the rent roll.",
+      "audience": "farm admin",
+      "iosStatus": "absent",
+      "iosEvidence": "No leases or rent-roll path in app-routes.txt.",
+      "androidRecommendation": "web-only",
+      "notes": "Holds lessor personal data (ParcelLease.lessorName / lessorEik). The web refuses to persist it to device storage, and Android should hold the same line."
+    },
+    {
+      "route": "/t/{slug}/schemes",
+      "title": "Схеми",
+      "purpose": "ДФЗ, МЗХ and EC support schemes with application windows.",
+      "audience": "operator",
+      "iosStatus": "absent",
+      "iosEvidence": "No /schemes in app-routes.txt. iOS «Подпомагане» (Agrent/Calendars/SupportRatesView.swift) shows coupled-support RATES from /api/agro-benchmarks, which is a different thing.",
+      "androidRecommendation": "beyond-ios-later",
+      "notes": "An application-deadline reminder is a phone use case."
+    },
+    {
+      "route": "/t/{slug}/security/mfa",
+      "title": "Двуфакторно удостоверяване",
+      "purpose": "MFA enrolment.",
+      "audience": "operator",
+      "iosStatus": "absent",
+      "iosEvidence": "agrent-ios:Agrent/Auth/FarmSecondFactor.swift verifies in-session and points enrolment to the web setup page.",
+      "androidRecommendation": "web-only",
+      "notes": ""
+    },
+    {
+      "route": "/t/{slug}/trends",
+      "title": "Тенденции",
+      "purpose": "Market price trends.",
+      "audience": "operator",
+      "iosStatus": "mirrored",
+      "iosEvidence": "agrent-ios:Agrent/Trends/TrendsView.swift; AppSurface trends.",
+      "androidRecommendation": "mirror-ios",
+      "notes": ""
+    }
+  ],
+  "iosBeyondWeb": [
+    "Assistant chat (Agrent/Assistant/AssistantSheet.swift, AssistantStream.swift: /api/t/{slug}/assistant/stream). The web has only the memory and past-conversation cards on /account/profile and no chat UI.",
+    "«Машини»: live machine map, a machine's day (route and worked parcels) and the tracker register (Agrent/Machines/MachinesView.swift, MachineLinkView.swift). /machines/trackers is still on pendingServerRoutes (Tests/RouteContractTests.swift:195-207); the server has no such route yet.",
+    "«Календари»: the agronomic calendar (/api/agro-calendar) and the lunar calendar (/api/lunar) (Agrent/Calendars/AgroCalendarView.swift, Agrent/Lunar/LunarCalendarView.swift), plus the platform console «Календар поправки» (Agrent/Admin/CalendarOverridesView.swift, /admin/agro-calendar/overrides).",
+    "«Подпомагане»: coupled-support rates and benchmark yields from /api/agro-benchmarks (Agrent/Calendars/SupportRatesView.swift).",
+    "«Документи» library on /api/t/{slug}/documents: Google Drive copy, retention, VisionKit scan, «Ново от МЗХ» via /mzh/documents (Agrent/Documents/DocumentsView.swift, DocumentsAPI.swift, GoogleDriveConnect.swift). The server routes exist; the web has no page for them.",
+    "Invoice scan into expenses (/grain/costs/invoice-scan) and costs by machinery.",
+    "«Начало» configurable blocks: ranked news strip, Разходи, Ново от МЗХ, В страната, weather, rainfall (Agrent/Dashboard/DashboardView.swift, DashboardBlock.swift), recorded in PARITY.md:1770-1838 as an owner divergence.",
+    "News topic preferences (/api/me/news-preferences, Agrent/Trends/NewsModels.swift).",
+    "Ортофотокарта on «Риск» behind flag agro.orthophoto (Agrent/API/OrthophotoAPI.swift).",
+    "Weather from WeatherKit plus Open-Meteo wind, pressure and cloud layers on the map (Agrent/Weather/WeatherSource.swift).",
+    "Cadastre search by number, national lookup, «within» and parcel owners (Agrent/API/CadastreAPI.swift).",
+    "Device location «Намирате се в» on the map (PARITY.md:1840).",
+    "Account deletion request and the deletion-pending recovery screen (Agrent/Account/DeleteAccountView.swift, Agrent/Auth/DeletionPendingView.swift; /api/account/deletion). The web has no UI for /api/account/deletion.",
+    "Campaign diary PDFs (/reports/campaign-diary, /journal/activities/{id}/campaign-diary; Agrent/API/FarmRecordAPI.swift).",
+    "Parcel comments (Agrent/API/ParcelCommentsAPI.swift) and the 14/30/60-day analysis history with the assistant risk analysis (Agrent/Assistant/RiskAnalysisSheet.swift).",
+    "«Ферми» farm directory on the exchange board (Agrent/Exchange/BoardFarms.swift, Agrent/API/FarmDirectoryAPI.swift).",
+    "The MECHANISATOR one-screen map home (Agrent/Mechanisator/MechanisatorHomeView.swift).",
+    "A live event stream (/api/me/stream) that drives channel and DM refresh, alongside the web's SSE."
+  ],
+  "parityLedgerDrift": [
+    "Page count. agrent-ios:PARITY.md:11 «The web app has **70** tenant-scoped pages» and ROADMAP.md:4 «The web app has 70 operator pages». agri-saas:src/app/t/**/page.tsx now counts 85 files (78 after removing 7 pure redirects), plus 30 non-tenant pages.",
+    "Admin status. agrent-ios:PARITY.md:1353-1356 «Admin — Phase 4, not started … iOS ComingSoonView(title: \"Админ\") (the only remaining stub)» and PARITY.md:2056-2057 «What is left … 2. Phase 4 admin». agrent-ios:Agrent/Admin/AdminView.swift, MembersView.swift and FarmProfileView.swift are built.",
+    "Документи. agrent-ios:PARITY.md:1757 «The routes sit on pendingServerRoutes, and the PR stays a draft until they're live.» agrent-ios:Tests/RouteContractTests.swift:195-207 pendingServerRoutes now lists only /machines/trackers and /machines/trackers/{id}, and agri-saas:src/app/api/t/[tenantSlug]/documents/** exists.",
+    "Analysis history. agrent-ios:PARITY.md:2198 «the route is in pendingServerRoutes until stage 1 is live» (agro analysis/history). It is no longer on that list (RouteContractTests.swift:195-207).",
+    "Profile name editing. agrent-ios:PARITY.md:1524-1526 «name editing (PATCH /api/account/profile) is route code absent from openapi.json, a follow-up once documented». agri-saas:src/generated/openapi.json now documents PATCH /api/account/profile, so the stated precondition is met.",
+    "Сигурност. agrent-ios:PARITY.md:1526-1528 treats «Сигурност» as password change only. agri-saas:src/app/(app)/account/security now also mounts DeviceList over GET/DELETE /api/account/sessions (#3271), which is useful to an OAuth-only client.",
+    "Канали. agrent-ios:PARITY.md:2293 «It's off in production today»; PARITY.md:2295 «refreshed every 30 s while open (no live stream exists)»; PARITY.md:2304 «Not built, because the server can't support them yet (#2987): a mentions inbox, a mute, a members list.» agri-saas:CLAUDE.md P9.5 measured social.channels enabled on 2026-11-14 with 43 channels seeded; #2987, #3042, #2989 and #2990 shipped; iOS itself has ForYouView, /channels/{id}/mute and LiveUpdates frames via /api/me/stream.",
+    "Машини alert. agrent-ios:PARITY.md:2277 «Stage 4, the alert: nothing sends it yet (agri-saas #2948 stage 5, not built as of 2026-11-13)». The agri-saas:src/app/t/[tenantSlug]/(app)/machines/[assetId]/page.tsx docblock says stage 5 shipped, with push links to that path.",
+    "Документи suffix. agrent-ios:Agrent/Tabs/AppSurface.swift:51 says «The web uses the same suffix if it gets a page» for /documents. The web already has a «Документи» page, at /evidence (agri-saas:src/components/layout/SidebarNav.tsx), so the shared bottom-tab suffix and the noun now disagree across clients."
+  ],
+  "traps": [
+    {
+      "trap": "«Документи» names two different backends.",
+      "evidence": "agri-saas:SidebarNav.tsx «Документи» → /evidence (Evidence records); agrent-ios:Agrent/Tabs/AppSurface.swift documents → /documents (DocumentsView, Drive-backed library).",
+      "androidImplication": "Pick the iOS /documents backend to mirror iOS, and never reuse the /evidence suffix or the evidence API under the same noun. A shared bottom-tab id of /documents means nothing to the web bar."
+    },
+    {
+      "trap": "The bottom-bar suffixes are a shared vocabulary stored server-side.",
+      "evidence": "agri-saas:/api/account/bottom-tabs; web default ['/dashboard','/farm-tasks','/locations','/journal','/exchange']; agrent-ios:Agrent/Tabs/BottomTabsStore.swift pins /dashboard («Начало») first and keeps «Задачи» in the menu.",
+      "androidImplication": "Read and write the same suffix strings and preserve ids you do not know, or saving from Android silently erases the web's or iOS's choices. /dashboard is «Табло» on the web and «Начало» on the phones."
+    },
+    {
+      "trap": "iOS has no DSA content reporting and no person block, while the web mounts both on every user-generated-content surface.",
+      "evidence": "agri-saas:src/components/trust-safety/{ReportButton,ReportDialog,BlockPersonButton}.tsx mounted in ExchangeClient, ThreadClient, DmConversationClient and ChannelsDirectoryClient; agrent-ios:Tests/Contract/app-routes.txt has no /api/social/reports or /api/social/blocks.",
+      "androidImplication": "Google Play's UGC policy expects in-app reporting and blocking for chat, channels and listings. Mirroring iOS exactly would ship without them; plan them in, since both routes are documented in openapi.json."
+    },
+    {
+      "trap": "The privacy notice promises export and deletion «от настройките», and neither client fully delivers it.",
+      "evidence": "agri-saas:messages/bg privacy exportBody and deleteRequest; no web UI calls /api/account/export or /api/account/deletion (grep finds only server code). iOS has deletion (DeleteAccountView) but no export (app-routes.txt lacks /api/account/export).",
+      "androidImplication": "Ship in-app deletion (a Play requirement), and expect Play to also require a web deletion link, which does not exist yet. Consider adding export, since the route is documented."
+    },
+    {
+      "trap": "The MECHANISATOR page lockdown is narrower than its API allowlist, and iOS gives operators more screens than the web.",
+      "evidence": "agri-saas:src/lib/auth/guard.ts:1103-1146 allows the pages /my-work, /field/*, /locations, /locations/*, /diagnostics/offline and the API prefixes (farm-tasks|field-operations|tasks|locations|agro) with exclusions; agrent-ios:AppSurface allows farmRisk and AppMenu shows «Канали» and «Вдъхновение» to every role.",
+      "androidImplication": "Gate screens by what the API answers for that role, not by the web page list. Mirror iOS's role matrix, and treat a 403 on a mechanisator screen as expected rather than a bug."
+    },
+    {
+      "trap": "The machine alert push link targets a web page that is only a client redirect.",
+      "evidence": "agri-saas:src/app/t/[tenantSlug]/(app)/machines/[assetId]/page.tsx redirects to /assets/[id]; agrent-ios:AppRoute machineID → Agrent/Machines/MachineLinkView.swift.",
+      "androidImplication": "Route /t/{slug}/machines/{assetId} natively to the machine's day. Do not follow it to the web's asset detail."
+    },
+    {
+      "trap": "Feature flags and modules gate pages, and one gate is a disjunction.",
+      "evidence": "agri-saas:exchange/threads opens when the EXCHANGE module is on OR flag social.direct-messages is on; channels, public-profile, library and /start sit behind social.channels, social.public-profile, library.enabled and social.farm-registration.",
+      "androidImplication": "Hide the «Съобщения» inbox only when both the module and the flag are off. Read flags from /api/auth/me rather than assuming production state."
+    },
+    {
+      "trap": "App links cover only /f/* and /m/*, and nothing exists for Android yet.",
+      "evidence": "agri-saas:src/lib/ios/app-site-association.ts claims /m/* and /f/* (excluding /f/*/opengraph-image first) and deliberately not /invite/*; src/app/.well-known holds only apple-app-site-association, no assetlinks.json.",
+      "androidImplication": "The server needs an assetlinks.json route with the Android signing-cert fingerprint before Android can claim https links. Keep /invite/* unclaimed to match iOS."
+    },
+    {
+      "trap": "iOS weather depends on WeatherKit.",
+      "evidence": "agrent-ios:Agrent/Weather/WeatherSource.swift (AppleWeatherSource).",
+      "androidImplication": "Choose a weather source: the server's /climate (Open-Meteo, spray window) or Open-Meteo direct. Do not assume a WeatherKit-like API on Android."
+    },
+    {
+      "trap": "Similar nouns name different screens.",
+      "evidence": "Web «График» → /calendar (page title «Земеделски календар»), iOS «Календари» → agro and lunar calendars; web «Схеми» → /schemes (application windows), iOS «Подпомагане» → coupled-support rates.",
+      "androidImplication": "Mirror the iOS nouns and their data sources. Do not wire «Календари» to /calendar or «Подпомагане» to /schemes."
+    },
+    {
+      "trap": "Library and social APIs are person-scoped, not tenant-scoped.",
+      "evidence": "agri-saas:/library is non-tenant; channels, DMs, reports and blocks live under /api/social/*. DM lists are identical under every farm (CLAUDE.md P8.4).",
+      "androidImplication": "Do not build these URLs from the current farm slug, and do not clear their caches on a farm switch as if they were farm data."
+    },
+    {
+      "trap": "iOS signs in through OAuth only, in an ephemeral browser session.",
+      "evidence": "agrent-ios:Agrent/AgrentApp.swift SignInView (Google, Microsoft, Apple); prefersEphemeralWebBrowserSession = true.",
+      "androidImplication": "Use Custom Tabs with PKCE through /api/auth/native/*. Credential accounts (people with only a password) cannot sign in to a mirror of iOS."
+    },
+    {
+      "trap": "Billing and plan changes are web-only.",
+      "evidence": "agri-saas:admin/billing; CLAUDE.md #1490 on App Store 3.1.1.",
+      "androidImplication": "Under Play's Payments policy, Android must not link to or route people to the Stripe portal. Show PAST_DUE_RESTRICTED as a plain statement, as iOS does."
+    }
+  ],
+  "openQuestions": [
+    {
+      "question": "Does the owner's 2026-09-21 scope ruling (calculator, exchange, locations, admin subset; «Nothing else from the admin panel») govern Android too, or only iOS?",
+      "why": "It decides whether about 30 absent or omitted web pages stay out of Android.",
+      "options": [
+        "Same scope as iOS today",
+        "iOS scope plus a named list of extra screens",
+        "A fresh ruling for Android"
+      ],
+      "recommended": "Same scope as iOS today, with trust-and-safety and account security added (see the next questions)."
+    },
+    {
+      "question": "Should Android offer email/password sign-in, which neither iOS nor the Android mirror would otherwise have?",
+      "why": "Credential-only accounts cannot sign in to an OAuth-only client, and /forgot-password and /reset-password are web-only.",
+      "options": [
+        "OAuth only, like iOS",
+        "Add credentials sign-in",
+        "OAuth only, plus a «forgot password» link out to the web"
+      ],
+      "recommended": "OAuth only, like iOS, plus a link out to the web for credential accounts."
+    },
+    {
+      "question": "Must Android ship DSA content reporting and person blocking before its first public release, even though iOS has neither?",
+      "why": "Google Play's UGC policy expects them for chat, channels and listings, and the web already has them (/api/social/reports, /api/social/blocks).",
+      "options": [
+        "Yes, before launch",
+        "Later, after parity",
+        "Only on the surfaces Play reviews"
+      ],
+      "recommended": "Yes, before launch, on listings, exchange threads, DMs and channel posts."
+    },
+    {
+      "question": "Should Android mirror iOS's platform-farm consoles (Цени, Промоции, Доставчици, Ключове за достъп, Календар поправки)?",
+      "why": "Only the platform farm sees them, so the audience is effectively the owner.",
+      "options": [
+        "Mirror them",
+        "Defer them",
+        "Leave them web-only"
+      ],
+      "recommended": "Defer them; they add surface for one user."
+    },
+    {
+      "question": "Which backend should Android «Документи» use?",
+      "why": "The web's «Документи» is /evidence and iOS's is /documents. Mirroring iOS means /documents, which has no web page.",
+      "options": [
+        "/documents like iOS",
+        "/evidence like the web",
+        "Both, under different names"
+      ],
+      "recommended": "/documents like iOS, and never under the /evidence suffix."
+    },
+    {
+      "question": "Which weather source should Android use?",
+      "why": "iOS uses WeatherKit, which Android lacks; the server's /climate offers Open-Meteo observations and a spray-window verdict.",
+      "options": [
+        "The server's /climate",
+        "Open-Meteo directly",
+        "A Google weather API"
+      ],
+      "recommended": "The server's /climate, which also gives Android the spray window iOS does not have."
+    },
+    {
+      "question": "Should the org portfolio pages (/org/{orgSlug}/**) reach mobile at all?",
+      "why": "No client but the web has them, and ORG_ADMIN is a distinct audience.",
+      "options": [
+        "Web-only",
+        "A read-only portfolio summary",
+        "Full mirror"
+      ],
+      "recommended": "Web-only."
+    },
+    {
+      "question": "Should Android add account export and «Моите устройства» (per-session revoke), which iOS lacks?",
+      "why": "The privacy notice promises export from settings, and per-device revoke matters most on a lost phone. Both routes are documented in openapi.json.",
+      "options": [
+        "Add both",
+        "Add device list only",
+        "Neither, mirror iOS"
+      ],
+      "recommended": "Add both; both are small and documented."
+    }
+  ]
+}

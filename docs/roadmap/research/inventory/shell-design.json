@@ -1,0 +1,1394 @@
+{
+  "area": "App shell, design system, navigation, debug seam, diagnostics",
+  "summary": "The iOS shell is a design system built on tokens vendored from agri-saas design/tokens.json. Tokens are generated into Tokens.swift, copied from a git object, and hash-checked in CI. On top of them sits a semantic Palette whose WCAG ratios are measured, plus a three-arm theme: dark, light, and «Слънце», where high contrast inherits from LIGHT. Around that is a set of Bulgarian-specific text primitives (BgDate, CommodityName, Plural, SoftHyphens, CurrencyWords, Area, UserMessage, A11y.Spoken), solid opaque chrome, list/form chrome ratchets, a floating lower-left back/close disc that hides on scroll, two-outcome haptics, and hold-then-slide chart scrubbing. Navigation has five layers: AppSurface raw values that are web route suffixes, shared with the server's stored bottom-tab order (PUT /api/account/bottom-tabs, read from /api/auth/me); a BottomTabsStore that treats the stored order as a preference and never as a grant; a hamburger AppMenu with four nested groups gated by role and flags; and an AppRouter that opens push links and deep links without ever closing a form. Under DEBUG only, a fixture seam (UITestSeam + FixtureURLProtocol + FixtureCatalogue over about 97 synthetic JSON files) drives A11yShots and UI tests; it is excluded from Release three ways: #if DEBUG, EXCLUDED_SOURCE_FILE_NAMES, and a Release .app scan. Diagnostics are Sentry (EU, heavily scrubbed, TestFlight-only DSN), usage events gated by a flag, an os.Logger with a query-stripping LoggablePath, AppVersion, and an admin Diagnostics screen. The Android skeleton (bg.agrent, Compose + Material3, minSdk 26, Custom Tabs PKCE, a journal list) has none of this yet: it uses the stock MaterialTheme and a framework light theme. The server has no Android push platform (PushPlatform is WEB|IOS) and no /.well-known/assetlinks.json; App Links and push links both need agri-saas work first.",
+  "features": [
+    {
+      "name": "Design tokens vendored from agri-saas, hash-checked",
+      "purpose": "Make the web and the app share one source for colours, durations and metrics, so rolling back a colour is a revert of agri-saas design/tokens.json and never a hand edit in the app.",
+      "screens": [],
+      "endpoints": [],
+      "rules": [
+        "Source is agri-saas design/tokens.json. scripts/generate-tokens.mjs emits src/styles/tokens.css (web) and design/Tokens.swift (iOS). There is no Kotlin emitter today.",
+        "CASCADE: dark is the root; light inherits from dark and overrides 118 of 130 tokens; highContrast inherits from light, then dark, and overrides 25. «Слънце» resolves against LIGHT. A `?? dark` default once shipped 58 wrong colours to iOS (agri-saas P2.9).",
+        "The generator does not emit 29 non-scalar tokens (gradients, shadows, fonts).",
+        "Emitted types: AgrentTheme {dark, light, highContrast}; AgrentColor (101 static functions per theme); AgrentDuration (ms); AgrentMetric (px converted to pt).",
+        "iOS vendors the file with scripts/sync-design-tokens.sh <agri-saas clone> [ref]. It reads `git show <ref>:design/Tokens.swift` from a git object, never the working tree, and writes a 6-line header holding the source SHA and the sha256 of the body. `--check` recomputes the hash.",
+        "Current vendored source is RodnaPamet/agri-saas@0d08f5df53b5e08da7e115490e9ab0a78a90448f.",
+        "The CI step 'Vendored design tokens are unmodified' plus VendoredTokensTests (with a one-byte-edit control) refuse any hand edit.",
+        "agri-saas `npm run tokens:check` guards the generator side. tokens-generated-in-sync refuses a colour declared outside tokens.css."
+      ],
+      "iosFiles": [
+        "Agrent/Design/Generated/Tokens.swift",
+        "scripts/sync-design-tokens.sh",
+        ".github/workflows/ci.yml",
+        "DESIGN.md",
+        "(agri-saas) scripts/generate-tokens.mjs",
+        "(agri-saas) design/tokens.json"
+      ],
+      "iosTests": [
+        "Tests/VendoredTokensTests.swift",
+        "Tests/PaletteTokenTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UIColor(dynamicProvider:)",
+        "UITraitCollection"
+      ],
+      "androidApproach": "Add a Kotlin emitter to agri-saas generate-tokens.mjs that reuses the SAME CASCADE constant and emits design/Tokens.kt: an object AgrentColor with dark/light/highContrast maps of androidx.compose.ui.graphics.Color, AgrentDuration as Long milliseconds, and AgrentMetric as Dp. Port sync-design-tokens.sh as scripts/sync-design-tokens.sh in agrent-android, keeping the git-object read, the SHA + sha256 header and `--check`, and vendor into app/src/main/java/bg/agrent/design/generated/Tokens.kt. Add a JVM unit test that recomputes the hash and carries a one-byte-edit control, plus a CI step. Never parse tokens.json at runtime.",
+      "size": "M",
+      "dependsOn": [],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "Palette: semantic colour roles with measured contrast",
+      "purpose": "Every colour on screen comes from a named role rather than a raw colour, so contrast is measured once per role and theme.",
+      "screens": [],
+      "endpoints": [],
+      "rules": [
+        "accent = brandDefault, which is GOLD and not green, because green on the map is data. accentDeep is the deeper variant.",
+        "onAccent is the ink on accent. Never use white on accent: white on gold measured 2.10:1.",
+        "Status roles: error, destructive, onError, success, warning. secondaryText = contentMuted.",
+        "Surface: page = bgPage, bar = bgDefault, card = bgDefault, edge = borderSubtle. formPage = bgMuted in highContrast, otherwise bgPage.",
+        "Chip.inputText uses two tokens: brandMuted in dark, brandEmphasis otherwise (agri-saas#1331).",
+        "ChartSeries has 6 series plus muted. Bubble roles are me / colleague / theirs.",
+        "Field edge is contentSubtle, not the web's ctrl-edge.",
+        "ListChrome header is gold, and brandEmphasis in highContrast (owner, 2026-10-29). DatePill, RegionMap and Avatar have their own roles.",
+        "Map and Weather colours are fixed hex DATA encodings, not tokens. Under Increase Contrast fillOpacity goes 0.55→0.92 and strokeWidth 2.5→3.5.",
+        "CI 'Semantic colours from Palette' bans .secondary, .tertiary, .orange, .red and .green as foregroundStyle, Color.orange, and background(.red)."
+      ],
+      "iosFiles": [
+        "Agrent/Design/Palette.swift"
+      ],
+      "iosTests": [
+        "Tests/PaletteTokenTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Color",
+        "UIColor dynamic provider",
+        "UIAccessibility.isDarkerSystemColorsEnabled / accessibilityContrast"
+      ],
+      "androidApproach": "Create bg.agrent.design.Palette, an object whose roles are read through a CompositionLocal (LocalAgrentTheme) that resolves to the active arm. Build MaterialTheme's ColorScheme FROM Palette (primary=accent, onPrimary=onAccent, surface=Surface.card, background=Surface.page, error, outline=Surface.edge) so stock M3 components inherit it, but feature code reads Palette directly. Turn off dynamic colour (Material You) entirely. Port PaletteTokenTests as JVM tests that compute WCAG ratios from Tokens.kt for all three arms. Add a Lint or Detekt rule banning Color.Red/Gray/etc., Color(0x…) literals and direct MaterialTheme.colorScheme reads outside bg.agrent.design.",
+      "size": "M",
+      "dependsOn": [
+        "Design tokens vendored from agri-saas, hash-checked"
+      ],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "Theme picker (Автоматично / Светла / Тъмна) and «Слънце» high contrast",
+      "purpose": "Let the user force light or dark, and switch the high-contrast arm on automatically when the system contrast setting asks for it.",
+      "screens": [
+        "Админ → Тема (ThemeRow, segmented control)"
+      ],
+      "endpoints": [],
+      "rules": [
+        "AgrentTheme.current(traits): dark appearance → dark; light → light; light + Increase Contrast → highContrast; dark + Increase Contrast → dark. There is deliberately no dark high-contrast arm.",
+        "«Слънце» is NOT a picker choice. Increase Contrast in light appearance turns it on (owner ruling, 2026-10-29).",
+        "The choice is stored per DEVICE with @AppStorage(\"appearance.theme\"), not per account, and is applied at the root with preferredColorScheme.",
+        "Root: .tint(Palette.accent) and locale bg_BG."
+      ],
+      "iosFiles": [
+        "Agrent/Design/AppTheme.swift",
+        "Agrent/Admin/ThemeRow.swift",
+        "Agrent/Design/Palette.swift",
+        "Agrent/AgrentApp.swift"
+      ],
+      "iosTests": [
+        "Tests/AppThemeTests.swift",
+        "Tests/PaletteTokenTests.swift"
+      ],
+      "iosPlatformApis": [
+        "@AppStorage",
+        "UITraitCollection.accessibilityContrast",
+        "preferredColorScheme"
+      ],
+      "androidApproach": "Store the choice in DataStore Preferences under key appearance.theme (system/light/dark). Feed isDark into AgrentTheme as either the stored override or isSystemInDarkTheme(), and set enableEdgeToEdge SystemBarStyle to match. Detect high contrast with UiModeManager.getContrast() on API 34+ (a threshold, e.g. ≥ 0.5, is an open question) and listen with addContrastChangeListener; below API 34 there is no public signal, so highContrast never activates. Apply highContrast only when the resolved appearance is light. A ThemeRow composable in Админ uses a SegmentedButtonRow with Bulgarian labels.",
+      "size": "M",
+      "dependsOn": [
+        "Palette: semantic colour roles with measured contrast"
+      ],
+      "roleOrFlagGating": "none (Админ screen holds the row; visible to every signed-in non-operator)"
+    },
+    {
+      "name": "Solid chrome: opaque top bar and tab bar",
+      "purpose": "Replace translucent system chrome with opaque bars on page colour and an edge hairline, so text over maps and lists keeps measured contrast.",
+      "screens": [
+        "Every navigation bar and the tab bar"
+      ],
+      "endpoints": [],
+      "rules": [
+        "An appearance proxy makes the navigation bar opaque on Surface.page with a Surface.edge hairline.",
+        "The scroll-edge appearance stays transparent, because an opaque one hid large titles on iOS 26.",
+        "Camera and scanner bars stay transparent (owner, 2026-10-31).",
+        "Tab bar background is Surface.bar; unselected items use secondaryText, the selected item uses accent.",
+        "Titles carry the bg language attribute."
+      ],
+      "iosFiles": [
+        "Agrent/Design/SolidChrome.swift",
+        "Agrent/Design/PageBackground.swift"
+      ],
+      "iosTests": [
+        "Tests/SolidChromeTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UINavigationBarAppearance",
+        "UITabBarAppearance",
+        "UIAppearance proxy"
+      ],
+      "androidApproach": "Build an AgrentTopAppBar wrapper around Material3 TopAppBar with containerColor and scrolledContainerColor BOTH set to Palette.Surface.page, so the tonal scroll tint never appears, and a 1dp Surface.edge divider. Build an AgrentNavigationBar with containerColor Surface.bar, tonalElevation 0, NavigationBarItemDefaults colours selected=accent, unselected=secondaryText, and the indicator colour from Palette. Go edge-to-edge with WindowInsets and set status and navigation bar icon contrast per theme. Camera and scanner screens opt out and draw transparent bars. A Detekt rule bans raw TopAppBar/NavigationBar outside the design package.",
+      "size": "S",
+      "dependsOn": [
+        "Palette: semantic colour roles with measured contrast"
+      ],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "Typography and accessibility-size rows (AdaptiveRow, MetaRow, MetaSeparator, CategoryChip)",
+      "purpose": "Keep the visual hierarchy, and never truncate Bulgarian titles or chips, from default text size up to the largest accessibility sizes.",
+      "screens": [
+        "Every list row and chip (journal, exchange, tasks, notifications)"
+      ],
+      "endpoints": [],
+      "rules": [
+        "Primary row text is .headline, metadata .footnote, chips .caption. An earlier body/subheadline prescription was reverted because it erased the hierarchy.",
+        "Verify at AX3; use the system font; never truncate journal titles or chips.",
+        "AdaptiveRow and MetaRow stack UNCONDITIONALLY at accessibility sizes.",
+        "MetaSeparator draws `·` only when the row is NOT stacked. CI forbids a literal Text(\"·\") outside AdaptiveRow.swift.",
+        "CategoryChip wraps rather than truncating, and gains a stroke under Increase Contrast.",
+        "LogEntryType.chipColors: regulated types use the input family, observational types the activity family, unknown types neutral."
+      ],
+      "iosFiles": [
+        "Agrent/Design/AdaptiveRows.swift",
+        "Agrent/Design/StateViews.swift",
+        "DESIGN.md"
+      ],
+      "iosTests": [
+        "Tests/ListingRowTests.swift",
+        "Tests/LogEntryTypeTests.swift",
+        "Tests/ListChromeTests.swift",
+        "A11yShots/A11yShotsTests.swift"
+      ],
+      "iosPlatformApis": [
+        "DynamicTypeSize.isAccessibilitySize",
+        "AnyLayout / ViewThatFits",
+        "Font.TextStyle"
+      ],
+      "androidApproach": "Write an AgrentTypography object that maps each iOS text style to a sp-based Material3 TextStyle, with a mapping table recorded in DESIGN.md. Every style carries localeList=LocaleList(\"bg\"). Define 'accessibility size' as LocalDensity.current.fontScale >= a threshold (Android 14 non-linear scaling reaches 2.0; the threshold is an open question). AdaptiveRow switches Row→Column at that threshold, MetaSeparator renders '·' only in the Row arm, and chips use FlowRow with no maxLines. A Detekt rule bans the literal '·' outside MetaSeparator.kt. Compose UI tests run at fontScale 1.0 and 2.0 and assert stacking and no ellipsis.",
+      "size": "M",
+      "dependsOn": [
+        "Palette: semantic colour roles with measured contrast"
+      ],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "Bulgarian text rendering: letterforms, soft hyphens, plurals, currency words, area units",
+      "purpose": "Render Cyrillic with Bulgarian glyph forms, break long Bulgarian words cleanly, and say counts, money and land area the way a Bulgarian farmer reads them.",
+      "screens": [
+        "App-wide"
+      ],
+      "endpoints": [],
+      "rules": [
+        "BulgarianLetterforms puts 'bg' first in AppleLanguages, so SF Pro uses its Bulgarian locl glyph forms.",
+        "BulgarianLayout primes a UIAlertController at launch to fix a mis-measurement truncation (an iOS bug).",
+        "InlineTitle uses a principal toolbar title, 2 lines at accessibility sizes (an iOS workaround).",
+        "The root sets .typesettingLanguage(bg) and .environment(\\.locale, bg_BG).",
+        "SoftHyphens holds a table of U+00AD break points. The PLAIN string stays the accessibility label.",
+        "Plural.bg takes explicit forms, because `inflect: true` markup leaked raw into the UI.",
+        "CurrencyWords: EUR→«евро», USD→«долар/долара», BGN→«лева». Currency is EUR-only in fixtures (owner, 2026-11-06).",
+        "Area is stored in hectares and shown in decares «дка»; it is spoken as «декара»; parsing accepts a decimal comma."
+      ],
+      "iosFiles": [
+        "Agrent/Design/BulgarianLetterforms.swift",
+        "Agrent/Design/BulgarianLayout.swift",
+        "Agrent/Design/InlineTitle.swift",
+        "Agrent/Design/SoftHyphens.swift",
+        "Agrent/Design/Plural.swift",
+        "Agrent/Design/CurrencyWords.swift",
+        "Agrent/Design/Area.swift"
+      ],
+      "iosTests": [
+        "Tests/BulgarianLetterformTests.swift",
+        "Tests/BulgarianLayoutTests.swift",
+        "Tests/SoftHyphensTests.swift",
+        "Tests/FieldOperationLinesTests.swift",
+        "Tests/TreatmentEntryTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UserDefaults AppleLanguages",
+        ".typesettingLanguage",
+        "Locale(bg_BG)",
+        "UIAlertController"
+      ],
+      "androidApproach": "Set LocaleList(\"bg\") on every TextStyle, plus a per-app locale via AppCompatDelegate.setApplicationLocales(\"bg\") and res/xml/locales_config.xml. Whether Roboto/Noto on API 26–35 carries Bulgarian locl forms must be checked on a device; if it does not, bundle a font that does (an open question). Put copy in res/values as Bulgarian; use <plurals> for counts (bg CLDR has one/other) instead of hand-rolled Plural, keeping golden tests for 0, 1, 2, 5, 11, 21. Port SoftHyphens as a Kotlin table and set contentDescription to the plain string. Write CurrencyWords and Area as pure Kotlin with JVM tests. Do NOT port BulgarianLayout or InlineTitle; they are iOS bugs.",
+      "size": "M",
+      "dependsOn": [
+        "Typography and accessibility-size rows (AdaptiveRow, MetaRow, MetaSeparator, CategoryChip)"
+      ],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "BgDate: one formatter and parser for every date",
+      "purpose": "Format every displayed date in Bulgarian with an explicit bg_BG locale, and put every wire date through one place with exact zone rules.",
+      "screens": [
+        "App-wide; chart X axes"
+      ],
+      "endpoints": [],
+      "rules": [
+        "Always use the explicit bg_BG locale. The device reported en_BG and Date.formatted printed English.",
+        "Display forms: full, monthShort (standalone «LLL», because the bg_BG month skeleton gave a number), monthYear/Title, weekdayDay, dayMonthShort, monthName, weekdayShort, hourMark («14 ч»), weekdayHour, dayMonth, rowDay (year only when it differs), rowDayEndingSentence (avoids «г..»), time, time(in:), clockSeconds (en_US_POSIX HH:mm:ss), messageTime.",
+        "Wire forms: parseISODay (en_US_POSIX, device zone); isoDay (device zone; fixed an off-by-one for a picked day in UTC+3); isoDay(in: Sofia calendar); dueInstant `yyyy-MM-ddT00:00:00.000Z`; isoInstant rounded, not truncated, to milliseconds; parseInstantOrDay; parseInstant (ISO8601 with and without fractional seconds).",
+        "CI: 'Dates go through BgDate', plus a guard that chart X axes keyed `x: .value(\"Дата\"` label through BgDate."
+      ],
+      "iosFiles": [
+        "Agrent/Design/BgDate.swift",
+        "Agrent/Design/ChartAxis.swift"
+      ],
+      "iosTests": [
+        "Tests/BgDateTests.swift",
+        "Tests/InstantParsingTests.swift"
+      ],
+      "iosPlatformApis": [
+        "DateFormatter",
+        "Date.ISO8601FormatStyle",
+        "Calendar",
+        "TimeZone(identifier: Europe/Sofia)"
+      ],
+      "androidApproach": "Write `object BgDate` on java.time (native at minSdk 26) with Locale.forLanguageTag(\"bg-BG\") passed explicitly to every DateTimeFormatter, standalone 'LLL'/'LLLL' patterns, ZoneId.of(\"Europe/Sofia\"), and DateTimeFormatter.ISO_INSTANT/ISO_OFFSET_DATE_TIME for parsing. Round to milliseconds explicitly, because Instant.truncatedTo truncates. Port BgDateTests golden strings TWICE: as JVM tests and as instrumented tests, because JVM CLDR data and Android ICU data disagree on abbreviated month and weekday forms. A Lint rule bans DateTimeFormatter, SimpleDateFormat, DateFormat, DateUtils and Date.toString outside BgDate.kt.",
+      "size": "M",
+      "dependsOn": [],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "CommodityName: Bulgarian names for commodity slugs and free-text crops",
+      "purpose": "Show the server's commodity slugs and the farmer's crop types under one Bulgarian vocabulary shared with the web catalogue.",
+      "screens": [
+        "Exchange, trends, calculator, journal, refusal sentences"
+      ],
+      "endpoints": [],
+      "rules": [
+        "canonical(slug) uses a 15-entry table taken from agri-saas messages trends.commodities.*. On a miss it title-cases the slug.",
+        "freeText(cropType) checks cropTable first (wheat, barley, canola, maize, sunflower, peas, and grass→«Тревна площ»), then the canonical table, and otherwise passes the text through EXACTLY. It title-cases SCREAMING_SNAKE defensively.",
+        "slug(freeText:) maps canola→rapeseed. cropCatalogue lists crops grouped by season.",
+        "CI: a file using .commodity or .cropType outside Agrent/API must reference CommodityName."
+      ],
+      "iosFiles": [
+        "Agrent/Design/CommodityName.swift"
+      ],
+      "iosTests": [
+        "Tests/CommodityNameTests.swift"
+      ],
+      "iosPlatformApis": [],
+      "androidApproach": "Write a pure Kotlin `object CommodityName` and port CommodityNameTests verbatim. Optionally add a parity test against a vendored copy of the agri-saas trends.commodities.* keys. A Detekt or Konsist rule requires any file that reads `.commodity` or `.cropType` outside bg.agrent.api to reference CommodityName.",
+      "size": "S",
+      "dependsOn": [],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "Spoken names: A11y.Spoken vocabulary and Bulgarian-first accessible rows",
+      "purpose": "Make every control nameable by voice and readable by screen reader in Bulgarian, with English as a fallback because Voice Control listens in the device language.",
+      "screens": [
+        "App-wide; every sheet's confirm and cancel actions"
+      ],
+      "endpoints": [],
+      "rules": [
+        "accessibleRow(spoken:saying:) uses children .ignore, a label, and accessibilityInputLabels.",
+        "spokenNames: Bulgarian first, then English, de-duplicated case-insensitively. Voice Control listens in the device language (en_BG → English).",
+        "A11y.Spoken holds about 70 fixed verbs, some deliberately distinct: sendMessage vs send, complete vs close, discard vs cancel.",
+        "A11y.sentence joins with commas and ends with a full stop. A11y.compass gives 8-way Bulgarian bearings with a y-flip.",
+        "CI 'Sheet actions can be named aloud': in each file, the count of .confirmationAction/.cancellationAction must be <= the count of accessibilityInputLabels."
+      ],
+      "iosFiles": [
+        "Agrent/Design/Accessibility.swift"
+      ],
+      "iosTests": [
+        "Tests/AccessibilityTests.swift"
+      ],
+      "iosPlatformApis": [
+        "accessibilityInputLabels",
+        "accessibilityElement(children:)",
+        "accessibilityLabel",
+        "Voice Control"
+      ],
+      "androidApproach": "Android has no accessibilityInputLabels. TalkBack reads contentDescription/text, and Voice Access matches visible text or contentDescription in the device language and otherwise offers numbered overlays. Port A11y.Spoken as a Kotlin object used for the contentDescription of every icon-only control, Bulgarian. Rows use Modifier.clearAndSetSemantics { contentDescription = A11y.sentence(...) } plus customActions for the row's secondary actions. Port A11y.sentence and compass with JVM tests. Replace the CI rule with a Compose UI test or Lint check that every IconButton/Icon-only Button has a non-null contentDescription. Whether to add English aliases has no Android mechanism (an open question).",
+      "size": "M",
+      "dependsOn": [],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "UserMessage and RefusalText: Bulgarian error and refusal copy",
+      "purpose": "Turn every failure (server code, HTTP status, transport error, decoding error) into one Cyrillic sentence ending in a full stop, never English server prose.",
+      "screens": [
+        "App-wide: error states, toasts, sign-in refusals, outbox banners"
+      ],
+      "endpoints": [
+        "Any request: error envelope {\"error\":{\"code\",\"message\"}}; Retry-After header on 429; 426 client_version_unsupported"
+      ],
+      "rules": [
+        "Resolution order: a code with an interpolated Bulgarian sentence; a known code from the Bulgarian table; for 429 the status sentence with whenRetry; the server message ONLY if it is already a Bulgarian sentence (never English; owner, 2026-10-13); otherwise the status sentence.",
+        "URLError and DecodingError have their own Bulgarian sentences. The fallback is «Възникна неочаквана грешка.».",
+        "rateLimited and outboxRateLimited phrase Retry-After with whenRetry. There is a dedicated 426 sentence.",
+        "RefusalText substitutes {commodity} through CommodityName. This deliberately diverges from the web.",
+        "The house rule: error text goes through UserMessage, is Cyrillic, and ends with a full stop. The file is 1261 lines of tables."
+      ],
+      "iosFiles": [
+        "Agrent/Core/UserMessage.swift",
+        "Agrent/Design/RefusalText.swift"
+      ],
+      "iosTests": [
+        "Tests/ServerErrorTests.swift",
+        "Tests/AuthMessageTests.swift",
+        "Tests/RetryAfterTests.swift",
+        "Tests/ConflictCodeTests.swift",
+        "Tests/CalculatorPayloadTests.swift"
+      ],
+      "iosPlatformApis": [
+        "URLError",
+        "DecodingError"
+      ],
+      "androidApproach": "Model failures as a sealed ApiFailure (Server(status, code, message, retryAfter), Transport(IOException), Decoding(SerializationException), TooOld). UserMessage.text(failure) ports the code tables 1:1. Map UnknownHostException, ConnectException, SocketTimeoutException, SSLException and InterruptedIOException to the matching URLError sentences. Add JVM tests that iterate every table entry and assert Cyrillic plus a final full stop, and port every iOS test vector. Run the transliteration of the tables as a one-off scripted port so no entry is dropped, and add a count-parity test against the iOS file.",
+      "size": "L",
+      "dependsOn": [
+        "CommodityName: Bulgarian names for commodity slugs and free-text crops"
+      ],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "State views: error, empty, refusal, withheld and stale",
+      "purpose": "Give every screen one vocabulary for 'nothing here' versus 'refused' versus 'failed', so a failed read never looks like an empty list.",
+      "screens": [
+        "Every list and detail screen"
+      ],
+      "endpoints": [],
+      "rules": [
+        "Four states: СЪСТОЯНИЕ (stale), ОТКАЗ (refusal, RefusalNote in secondaryText), ЗАДЪРЖАНО (withheld), ГРЕШКА (ErrorState).",
+        "ErrorState is the only red: «Неуспешно зареждане» with «Опитай пак».",
+        "EmptyState and ScrollableState keep their actions reachable at accessibility sizes.",
+        "StaleBanner was removed on owner instruction because it broke pull-to-refresh.",
+        "A failed read never falls through to the empty state."
+      ],
+      "iosFiles": [
+        "Agrent/Design/StateViews.swift"
+      ],
+      "iosTests": [
+        "Tests/ListChromeTests.swift",
+        "A11yShots/A11yShotsTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI ScrollView",
+        "refreshable"
+      ],
+      "androidApproach": "Write ErrorState, EmptyState, RefusalNote, WithheldNote and ScrollableState composables. ScrollableState wraps content in verticalScroll so actions stay reachable at fontScale 2.0. Screens model their UI state as a sealed LoadState (Loading/Loaded/Empty/Refused/Failed) so 'Failed with no rows' cannot render Empty. Use material3 PullToRefreshBox with state INSIDE the scrollable, and no banner above it. Add Compose UI tests for each state at fontScale 2.0.",
+      "size": "S",
+      "dependsOn": [
+        "Palette: semantic colour roles with measured contrast",
+        "UserMessage and RefusalText: Bulgarian error and refusal copy"
+      ],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "Form and list chrome: PageForm, FieldRow, MenuPicker, PagePicker, SearchField, ComposerField, ChoiceRow",
+      "purpose": "Give every form and settings list one set of contrast-measured building blocks that wrap Bulgarian labels instead of truncating them.",
+      "screens": [
+        "Every form, sheet and settings list (Админ, treatment entry, listing create, profile, filters)"
+      ],
+      "endpoints": [],
+      "rules": [
+        "Building blocks: SectionHeader/Footer, Text.fieldPrompt, promptRoom, and ValueRow.",
+        "FieldRow puts a title next to a field with a minimum width of 96pt (scaled), and stacks at accessibility sizes.",
+        "MenuPicker uses a SwiftUI label so it wraps. PagePicker handles long lists and replaces .navigationLink.",
+        "ListChromeTests fails on a bare Section(\"…\"), LabeledContent, an unstyled TextField prompt, or .navigationLink.",
+        "PageForm applies the formPage background and cardRow to every section; FormSurfaceTests fails on a bare Form.",
+        "solidBar(hairline:) reports its height to BottomChrome.",
+        "SearchField is drawn by the app rather than using .searchable, whose prompt measured 3.12:1. It grows vertically so the prompt wraps, Return submits, and LineBreaks.separate joins pasted lines with «; » (for cadastre numbers). focusOnAppear fires once. The owner chose contrast over hide-on-scroll and a Cancel button (2026-10-08).",
+        "ComposerField is a token field with a contentSubtle edge and a soft-hyphenated prompt, growing to 6 lines.",
+        "ChoiceRow shows an accent check mark and carries the .isSelected trait."
+      ],
+      "iosFiles": [
+        "Agrent/Design/FormChrome.swift",
+        "Agrent/Design/PageBackground.swift",
+        "Agrent/Design/SearchField.swift",
+        "Agrent/Design/ComposerField.swift",
+        "Agrent/Design/ChoiceRow.swift"
+      ],
+      "iosTests": [
+        "Tests/ListChromeTests.swift",
+        "Tests/FormSurfaceTests.swift",
+        "Tests/FieldRowLayoutTests.swift",
+        "Tests/CadastrePartialSearchTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Form/Section",
+        "TextField(axis: .vertical)",
+        "Picker",
+        "accessibilityAddTraits(.isSelected)"
+      ],
+      "androidApproach": "Compose has no Form, so build the set in bg.agrent.design.form: PageForm (LazyColumn on Surface.formPage), FormSection (card on Surface.card with header and footer), FieldRow (Row→Column at the accessibility threshold, minimum 96.dp scaled by fontScale), ValueRow, MenuPicker (ExposedDropdownMenuBox with a wrapping label), PagePicker (a full-screen route for long lists), ChoiceRow (Modifier.selectable(role = RadioButton) with an accent check). AgrentTextField wraps OutlinedTextField with Palette colours: edge contentSubtle, placeholder secondaryText measured against the field background. SearchField is a custom TextField with ImeAction.Search, a wrapping placeholder and paste normalisation. ComposerField has maxLines 6. Detekt rules ban raw TextField/OutlinedTextField/ExposedDropdownMenuBox outside the design package, mirroring ListChromeTests/FormSurfaceTests.",
+      "size": "L",
+      "dependsOn": [
+        "Palette: semantic colour roles with measured contrast",
+        "Typography and accessibility-size rows (AdaptiveRow, MetaRow, MetaSeparator, CategoryChip)"
+      ],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "Floating back/close disc and scroll-hidden corner chrome",
+      "purpose": "Put back and close within thumb reach in the lower-left corner, hide them while the user reads downward, and keep the system edge swipe.",
+      "screens": [
+        "Every pushed screen (FloatingBack) and every sheet root (FloatingClose «Затвори»), including menu sheets"
+      ],
+      "endpoints": [],
+      "rules": [
+        "The back arrow is a 52pt frosted disc (ultraThinMaterial at 0.5) in the lower left (owner, 2026-11-19). FloatingClose («Затвори») sits in the same corner on a sheet's root.",
+        "It is applied at the PUSH SITE, never inside the destination screen; FloatingBackTests enforces this.",
+        "The edge swipe is kept by a UINavigationController delegate override (SwipeBack.holds), and is disabled during a save.",
+        "Lifted 28pt on map screens so the Apple attribution stays visible, and lifted by BottomChrome height.",
+        "ScrollChrome hides the corner buttons on a downward user drag after 12pt and shows them after 8pt upward; top zone 40pt; user drags only.",
+        "Never hidden while VoiceOver or Switch Control runs. Hidden means removed from the tree, not just transparent. Reduce Motion gives an opacity-only transition."
+      ],
+      "iosFiles": [
+        "Agrent/Design/FloatingBack.swift",
+        "Agrent/Design/ScrollChrome.swift",
+        "Agrent/Design/FormChrome.swift"
+      ],
+      "iosTests": [
+        "Tests/FloatingBackTests.swift",
+        "Tests/ScrollChromeTests.swift",
+        "Tests/MenuSheetCloseTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UINavigationController.interactivePopGestureRecognizer",
+        "UIGestureRecognizerDelegate",
+        "Material (ultraThinMaterial)",
+        "UIAccessibility.isVoiceOverRunning / isSwitchControlRunning",
+        "accessibilityReduceMotion"
+      ],
+      "androidApproach": "System back (gesture plus predictive back, with android:enableOnBackInvokedCallback=\"true\" and PredictiveBackHandler/BackHandler) replaces the edge swipe, and BackHandler(enabled = saving) swallows back during a save. Whether to ALSO draw the lower-left disc is an open question. If drawn: a Box overlay at Alignment.BottomStart, 52.dp, Surface at alpha 0.5 (RenderEffect blur on API 31+, plain translucent surface below), inset by WindowInsets.navigationBars plus the bottom-chrome height, lifted on maps to clear the map SDK's attribution. Hide it with a NestedScrollConnection using the same 12/8/40 thresholds, removed from composition rather than alpha 0, never hidden when AccessibilityManager.isTouchExplorationEnabled or a switch-access service is enabled, and fade-only when ANIMATOR_DURATION_SCALE is 0. Apply it at the NavHost destination wrapper, not inside screens, and enforce that with a Konsist test.",
+      "size": "M",
+      "dependsOn": [
+        "Router, routes and per-tab stacks (AppRouter, AppRoute, RoutedStack)"
+      ],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "Screen create action and prominent button",
+      "purpose": "Put a screen's create action in one predictable place with readable ink on the gold accent.",
+      "screens": [
+        "List screens with a create action (journal, exchange listings, tasks, machines)"
+      ],
+      "endpoints": [],
+      "rules": [
+        "The create action sits at the top right, LAST in the toolbar (owner, 2026-11-06).",
+        "prominentButton() applies onAccent ink on accent; never white."
+      ],
+      "iosFiles": [
+        "Agrent/Design/ActionButton.swift"
+      ],
+      "iosTests": [
+        "Tests/PaletteTokenTests.swift"
+      ],
+      "iosPlatformApis": [
+        "ToolbarItem(placement: .primaryAction)",
+        "buttonStyle(.borderedProminent)"
+      ],
+      "androidApproach": "Place the action as the last item in AgrentTopAppBar's actions slot, and do not add a FAB, per the ruling (an open question if Material conventions are preferred). AgrentProminentButton uses ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent).",
+      "size": "S",
+      "dependsOn": [
+        "Solid chrome: opaque top bar and tab bar"
+      ],
+      "roleOrFlagGating": "per-screen write permission (owned by feature areas)"
+    },
+    {
+      "name": "Write-feedback haptics",
+      "purpose": "Confirm a farmer's own write by touch (saved or kept in the outbox) and warn on a refusal, without buzzing for background work.",
+      "screens": [
+        "Treatment saved (ParcelMapView/TreatmentEntryFlow)",
+        "Task status (TaskDetailView)",
+        "Message sent (ConversationView)",
+        "Farm profile saved",
+        "Parcel line marked (FieldOperationSection)",
+        "«Ново мероприятие» saved"
+      ],
+      "endpoints": [],
+      "rules": [
+        "Two outcomes only: .success (saved, or kept in the outbox) and .warning (refused).",
+        "Exactly six sites; HapticSiteTests pins the list.",
+        "Never fires for the app's own work: poll, refresh, outbox drain.",
+        "There is no in-app switch. The behaviour mirrors web src/lib/haptics.ts."
+      ],
+      "iosFiles": [
+        "Agrent/Design/Haptics.swift"
+      ],
+      "iosTests": [
+        "Tests/HapticSiteTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UINotificationFeedbackGenerator / sensoryFeedback"
+      ],
+      "androidApproach": "Write `object WriteFeedback` using View.performHapticFeedback(HapticFeedbackConstants.CONFIRM / REJECT) on API 30+. Below that, fall back to Vibrator VibrationEffect.createPredefined(EFFECT_CLICK / EFFECT_DOUBLE_CLICK) on API 29, or a short createOneShot on API 26–28. This respects the system touch-feedback setting. A Konsist source test pins the six call sites.",
+      "size": "S",
+      "dependsOn": [],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "Chart scrubbing and axis label scaling",
+      "purpose": "Make every chart readable by finger (hold, then slide) and by screen reader (step through points), with axis labels that do not blow up at large text sizes.",
+      "screens": [
+        "Trends, farm risk history, calculator, dashboard blocks, weather"
+      ],
+      "endpoints": [],
+      "rules": [
+        "Hold-then-slide: a 0.25s hold, then the nearest point; the value card moves away from the finger (owner, 2026-12-03).",
+        "VoiceOver steps through points with the adjustable action. onTap is optional.",
+        "ChartScrubRatchetTests holds every Chart to the modifier.",
+        "axisLabelScaling() caps axis labels at .large. X-axis dates go through BgDate."
+      ],
+      "iosFiles": [
+        "Agrent/Design/ChartScrub.swift",
+        "Agrent/Design/ChartAxis.swift"
+      ],
+      "iosTests": [
+        "Tests/ChartScrubRatchetTests.swift",
+        "Tests/TrendsTests.swift"
+      ],
+      "iosPlatformApis": [
+        "Swift Charts",
+        "chartOverlay / ChartProxy",
+        "accessibilityAdjustableAction",
+        "dynamicTypeSize(...large)"
+      ],
+      "androidApproach": "Android has no first-party chart library. Pick Vico (Compose) or hand-drawn Canvas charts (an open question). Wrap every chart in an AgrentChartScrub modifier built on pointerInput: a custom 250ms hold (the platform long-press timeout is about 400ms) followed by drag-to-nearest. Semantics: customActions «Следваща точка»/«Предишна точка», or setProgress with a ProgressBarRangeInfo over the point index, plus a stateDescription read through BgDate. Cap axis label size by computing TextUnit from a clamped fontScale (min(fontScale, 1.3)). A Konsist ratchet requires every chart composable call site to apply the modifier.",
+      "size": "L",
+      "dependsOn": [
+        "BgDate: one formatter and parser for every date"
+      ],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "Bottom tab bar: AppSurface and BottomTabsStore, synced with web and server",
+      "purpose": "Show up to five surfaces in the bottom bar in the order the person chose. The order is shared with the web through the server, and it is always filtered by what the role permits.",
+      "screens": [
+        "Main tab bar"
+      ],
+      "endpoints": [
+        "GET /api/auth/me (bottom-tab order, role, flags)",
+        "PUT /api/account/bottom-tabs body {\"order\": [string]} (max 12; response ignored)"
+      ],
+      "rules": [
+        "AppSurface raw values are web route suffixes, shared with the server's stored order: /journal Дневник, /grain/calculator Калкулатор, /exchange Борса, /locations Карта, /farm-tasks Задачи, /trends Тенденции, /news Новини, /farm-risk Риск, /dashboard Начало (web calls it Табло), /notifications Известия, /documents Документи, /offers Промоции.",
+        "isOperatorAllowed (MECHANISATOR) is true for locations, tasks and farmRisk only.",
+        "start = .dashboard, pinned FIRST (owner, 2026-12-03, #714). isChoosable excludes start and .tasks; Задачи is menu-only on the phone.",
+        "Fallback bar [dashboard, journal, calculator, exchange, locations]; operatorFallback [locations, tasks]; capacity 5.",
+        "stored: [String]? — nil means never chosen and [] means deliberately cleared. Keep them distinct.",
+        "bar(for:) filters out unknown ids and surfaces that are not permitted, falls back when empty, and applies phoneBar.",
+        "`permitted` is re-resolved on every read. A stored order is a PREFERENCE, never a grant.",
+        "overflow = permitted − bar, and it feeds the menu.",
+        "webDefault = [/dashboard, /farm-tasks, /locations, /journal, /exchange]; serverLimit 12.",
+        "savedOrder merges the phone's choice, keeps web ids the phone does not show at their indexes, and never writes [].",
+        "save is an optimistic PUT, rolled back on failure with a SessionEpoch check; failure text comes from UserMessage.",
+        "reset() runs on sign-out; adopt(order, isOperator) comes from /api/auth/me.",
+        "Every tab root fires the usage event screen_opened with the surface."
+      ],
+      "iosFiles": [
+        "Agrent/Tabs/AppSurface.swift",
+        "Agrent/Tabs/BottomTabsStore.swift"
+      ],
+      "iosTests": [
+        "Tests/BottomTabsTests.swift",
+        "Tests/NachaloBlocksTests.swift",
+        "Tests/SignOutHygieneTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "TabView",
+        "SF Symbols"
+      ],
+      "androidApproach": "Write `enum class AppSurface(val path: String, val label: String, val icon: ImageVector)` with the SAME raw strings, and a BottomTabsStore as an app-scoped holder exposing StateFlow<List<AppSurface>>, registered with the Android SessionReset equivalent. Material3 NavigationBar allows 3–5 items, which matches capacity 5. Model `stored` as List<String>? and keep null distinct from empty through kotlinx.serialization (explicitNulls, no default coercion). Port BottomTabsTests 1:1 as JVM tests, including the merge-with-web cases and the rollback.",
+      "size": "M",
+      "dependsOn": [
+        "Router, routes and per-tab stacks (AppRouter, AppRoute, RoutedStack)"
+      ],
+      "roleOrFlagGating": "MECHANISATOR sees only operator surfaces and no bar (MechanisatorHomeView); everyone else sees permitted surfaces"
+    },
+    {
+      "name": "«Долна лента» tab customiser",
+      "purpose": "Let a person choose and reorder their bottom-bar surfaces, with keyboard and screen-reader alternatives to drag.",
+      "screens": [
+        "Админ → Долна лента (TabCustomiserView via TabCustomiserRow)"
+      ],
+      "endpoints": [
+        "PUT /api/account/bottom-tabs body {\"order\": [string]}"
+      ],
+      "rules": [
+        "Начало is pinned and not movable; Задачи is not offered.",
+        "Accessibility actions «Премести нагоре» and «Премести надолу» are an alternative to drag.",
+        "Footer copy explains the 5-tab limit and that the web bar is kept.",
+        "The save is optimistic and rolls back with a Bulgarian UserMessage."
+      ],
+      "iosFiles": [
+        "Agrent/Tabs/TabCustomiserView.swift",
+        "Agrent/Tabs/BottomTabsStore.swift"
+      ],
+      "iosTests": [
+        "Tests/BottomTabsTests.swift"
+      ],
+      "iosPlatformApis": [
+        "List .onMove / EditButton",
+        "accessibilityAction(named:)"
+      ],
+      "androidApproach": "Use a LazyColumn with drag reordering (a small library such as sh.calvin.reorderable, or a hand-rolled detectDragGesturesAfterLongPress), with semantics customActions «Премести нагоре»/«Премести надолу» on every row, Checkbox rows for in or out of the bar, and the same footer copy. Add a Compose UI test that drives the custom actions.",
+      "size": "M",
+      "dependsOn": [
+        "Bottom tab bar: AppSurface and BottomTabsStore, synced with web and server"
+      ],
+      "roleOrFlagGating": "Not offered to MECHANISATOR"
+    },
+    {
+      "name": "Hamburger menu (AppMenu) with four nested groups",
+      "purpose": "Reach every surface not in the bar, plus knowledge, social and admin screens, from one leading menu titled with the open farm's name.",
+      "screens": [
+        "Menu (line.3.horizontal, leading)",
+        "Menu sheets (presentedFromMenu) with «Затвори» in the lower left"
+      ],
+      "endpoints": [],
+      "rules": [
+        "The menu is leading (owner, 2026-10-01). Its section title is the open farm's name.",
+        "Four groups as nested dropdowns (owner, 2026-11-16):",
+        "Стопанство: overflow farm surfaces, plus Машини if canAdmin (owner, 2026-11-09).",
+        "Пазар.",
+        "Връзка: Канали when ChannelsAPI.flag (social.channels) is on, with an unread count.",
+        "Знания: Календари, Подпомагане, Почва, plus Вдъхновение when LibraryAPI.flag is on.",
+        "Unread counts show on rows and on group labels (MessagingPolicy.counted).",
+        "Админ is its own last section. Профил and Изход moved into Админ (owner, 2026-10-07).",
+        "Menu screens open as router-owned sheets so form text survives backgrounding."
+      ],
+      "iosFiles": [
+        "Agrent/Design/AppMenu.swift",
+        "Agrent/Tabs/AppRouter.swift"
+      ],
+      "iosTests": [
+        "Tests/MenuSheetCloseTests.swift",
+        "Tests/AppRouterTests.swift",
+        "Tests/ProfileTests.swift"
+      ],
+      "iosPlatformApis": [
+        "Menu / nested Menu",
+        "sheet presentation"
+      ],
+      "androidApproach": "A navigationIcon IconButton (Icons.Default.Menu, contentDescription «Меню») opens either a ModalNavigationDrawer or a ModalBottomSheet with expandable groups (an open question). Rows show unread Badges. Selecting a row navigates to a full-screen 'menu sheet' destination with the FloatingClose equivalent. The menu content is a pure function menuModel(role, flags, canAdmin, overflow, unread) with JVM tests for every gate.",
+      "size": "M",
+      "dependsOn": [
+        "Bottom tab bar: AppSurface and BottomTabsStore, synced with web and server",
+        "Router, routes and per-tab stacks (AppRouter, AppRoute, RoutedStack)"
+      ],
+      "roleOrFlagGating": "canAdmin → Машини and Админ; social.channels → Канали; library flag → Вдъхновение; MECHANISATOR has no menu"
+    },
+    {
+      "name": "Router, routes and per-tab stacks (AppRouter, AppRoute, RoutedStack)",
+      "purpose": "Give every surface its own navigation stack, and open a route from a push, deep link or menu without ever closing a form the person is filling in.",
+      "screens": [
+        "All tab roots and every pushed destination"
+      ],
+      "endpoints": [],
+      "rules": [
+        "paths[AppSurface: NavigationPath]. Re-tapping a tab pops it to root.",
+        "Lands on «Начало» on cold start and on every farm switch: the router is rebuilt per farm with FarmGate .id(farm.slug). It stays there until a tab is chosen.",
+        "open(route) when no sheets are presented: show the route on its own tab, or via the menu sheet if its surface lives in the menu, or pushed on the mechanisator's screen.",
+        "open(route) when the route's own cover stack is up: show it there and close whatever is above.",
+        "open(route) when other closable covers are up: close the lowest one and look again every 250ms.",
+        "open(route) when a form, question or picker is up (more sheets than covers): WAIT. Such a sheet is never closed.",
+        "AppRoute cases: journalEntry, listing, conversation(threadID, commodity), task, taskID, location, locationID, listingID, parcelHistory(parcelID, name, recordIn, outline), exchangeInbox, treatmentMap(handle, title), publicFarm(handle), notifications (isSurfaceRoot), channelID(id, post), forYou, machineID, directConversation(id, title).",
+        "Each route maps to a home surface and a cornerLift.",
+        "RoutedStack: pushes are VALUES only, with no view-in-link and no navigationDestination(item:).",
+        "Environment keys: routedSurface, sheetStack, sheetSurface, openingRoute, plus the pushRoute action.",
+        "TabPress/TabBarPressObserver (finishPress/latePress 1s, grace 80ms) work around an iOS 27 tab-bar dead zone. They are iOS-only."
+      ],
+      "iosFiles": [
+        "Agrent/Tabs/AppRouter.swift",
+        "Agrent/Tabs/AppRoute.swift",
+        "Agrent/Tabs/RoutedStack.swift",
+        "Agrent/Tabs/RouteCovers.swift",
+        "Agrent/Tabs/PushRouteAction.swift",
+        "Agrent/Tabs/TabPress.swift",
+        "Agrent/Tabs/TabBarPressObserver.swift"
+      ],
+      "iosTests": [
+        "Tests/AppRouterTests.swift",
+        "Tests/TabPressTests.swift",
+        "Tests/MenuSheetCloseTests.swift",
+        "Tests/FloatingBackTests.swift",
+        "Tests/ScrollChromeTests.swift"
+      ],
+      "iosPlatformApis": [
+        "NavigationStack / NavigationPath",
+        "navigationDestination(for:)",
+        "sheet / fullScreenCover",
+        "Environment values"
+      ],
+      "androidApproach": "Use Navigation-Compose 2.8+ type-safe routes: `@Serializable sealed interface AppRoute` with the same cases. Run ONE NavHost with nested graphs per tab and saveState/restoreState for per-tab back stacks; a re-tap pops to the graph start. Wrap the shell in key(farm.slug) so a farm switch rebuilds every stack. An AppRouter class (app scope) holds a PresentedSheets registry that every dialog, bottom sheet and full-screen form registers into, plus the same open() policy: never dismiss a form, question or picker; close closable covers lowest-first and retry every 250ms. Push routes as values only, enforced by a Konsist test that bans composable lambdas in routes. Do NOT port TabPress. Port AppRouterTests as JVM tests against a fake navigator.",
+      "size": "XL",
+      "dependsOn": [],
+      "roleOrFlagGating": "MECHANISATOR: one screen (MechanisatorHomeView), routes pushed on it"
+    },
+    {
+      "name": "Push links and PushInbox",
+      "purpose": "Turn a notification's root-relative web path into an in-app route, and hold it until the right farm is open, discarding it on sign-out.",
+      "screens": [
+        "Notification tap → the routed destination"
+      ],
+      "endpoints": [
+        "(payload) notification link paths: /t/{slug}/notifications, /t/{slug}/channels/for-you, /t/{slug}/channels/{id}[?post=], /t/{slug}/channels/{id}/posts/{post}, /t/{slug}/machines/{id}, /t/{slug}/farm-tasks/{id}, /t/{slug}/locations/{id}, /t/{slug}/exchange/my-listings#listing-{id}, /t/{slug}/exchange/my-interests#listing-{id}, /t/{slug}/exchange/threads/dm/{id}, /t/{slug}/exchange/threads/{id}",
+        "POST /api/t/{slug}/push-subscriptions (registration; owned by the notifications area; server PushPlatform is WEB|IOS only)"
+      ],
+      "rules": [
+        "Only root-relative paths starting with / are accepted, never //. Paths are split on the percent-encoded form.",
+        "/channels/for-you must be matched BEFORE /channels/{id}.",
+        "An unprefixed /farm-tasks/{id} is accepted only with inFarm (from the notification list).",
+        "PushInbox.pending is bound to SessionEpoch; take(in farm), drop, and reset on sign-out.",
+        "MainTabView feeds router.open(AppRoute(link)) once the farm is open."
+      ],
+      "iosFiles": [
+        "Agrent/Core/PushLink.swift",
+        "Agrent/Core/PushInbox.swift",
+        "Agrent/AgrentApp.swift"
+      ],
+      "iosTests": [
+        "Tests/PushLinkTests.swift",
+        "Tests/AppRouterTests.swift",
+        "Tests/SignOutHygieneTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UNUserNotificationCenter",
+        "APNs",
+        "URLComponents.percentEncodedPath"
+      ],
+      "androidApproach": "Port PushLink.parse as pure Kotlin. Reject a leading '//' BEFORE calling Uri.parse, because Android reads //x as an authority. Share the test vectors with iOS as a JSON file copied by the sync script, and assert both suites read the same vectors. PushInbox becomes an epoch-scoped StateFlow. A notification tap builds a PendingIntent (FLAG_IMMUTABLE) into the singleTask MainActivity; onNewIntent hands the link to PushInbox. Transport is FCM data messages, which needs agri-saas work: an ANDROID PushPlatform, an FCM sender, and a token registration shape (see traps). POST_NOTIFICATIONS runtime permission is required on API 33+.",
+      "size": "M",
+      "dependsOn": [
+        "Router, routes and per-tab stacks (AppRouter, AppRoute, RoutedStack)"
+      ],
+      "roleOrFlagGating": "Per destination (e.g. Канали needs social.channels; Машини needs canAdmin)"
+    },
+    {
+      "name": "Public farm deep link /f/{handle}",
+      "purpose": "Open a public farm page link from outside the app at the in-app public farm route.",
+      "screens": [
+        "Public farm page (AppRoute.publicFarm)"
+      ],
+      "endpoints": [
+        "GET https://app.agrent.bg/f/{handle} (web page, the App Link target)",
+        "GET /.well-known/apple-app-site-association (iOS; Android needs GET /.well-known/assetlinks.json, which does not exist)"
+      ],
+      "rules": [
+        "MainTabView.onOpenURL parses PublicProfileLink /f/{handle}.",
+        "The associated domain is applinks:app.agrent.bg, served by agri-saas src/app/.well-known/apple-app-site-association/route.ts.",
+        "That path is opened at the Edge as an EXACT public path in src/lib/auth/guard.ts, not a /.well-known/ prefix."
+      ],
+      "iosFiles": [
+        "Agrent/API/PublicProfileLink.swift",
+        "Agrent/AgrentApp.swift",
+        "project.yml"
+      ],
+      "iosTests": [
+        "Tests/PublicFarmTests.swift",
+        "Tests/FarmBrandTests.swift"
+      ],
+      "iosPlatformApis": [
+        "Associated Domains (applinks)",
+        "onOpenURL"
+      ],
+      "androidApproach": "Add an intent-filter with android:autoVerify=\"true\" for https://app.agrent.bg with pathPrefix /f/. agri-saas must serve /.well-known/assetlinks.json with the Play App Signing SHA-256 fingerprint (plus the upload/debug keys if wanted), added as an EXACT entry next to apple-app-site-association in guard.ts, or the Edge will 401/redirect the verifier. Write the PublicProfileLink parser in Kotlin with JVM tests. Verify with adb shell pm get-app-links.",
+      "size": "S",
+      "dependsOn": [
+        "Router, routes and per-tab stacks (AppRouter, AppRoute, RoutedStack)"
+      ],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "Main shell: launch order, auth routing, tab view and foreground lifecycle",
+      "purpose": "Start the app in the right order, route each auth state to its screen, show the farm shell with badges and the outbox banner, and refresh on return without blocking the first frame.",
+      "screens": [
+        "SignInView (Google, Microsoft, Apple)",
+        "Access key / terms pending / code required / deletion pending / suspended screens",
+        "FarmGate → MainTabView",
+        "MechanisatorHomeView"
+      ],
+      "endpoints": [
+        "GET /api/auth/me"
+      ],
+      "rules": [
+        "Init order: CrashReporting.start → BulgarianLetterforms → BulgarianLayout → SolidChrome → NoURLCache → PreviewFile.removeAll → FarmRecordAPI.removeGenerated.",
+        "Auth states: signedIn → FarmGate; also accessKeyRequired, termsPending, codeRequired, deletionPending, suspended; otherwise SignInView. A sign-in refusal is announced with high priority after 600ms.",
+        "OutboxBanner sits above everything. MECHANISATOR gets MechanisatorHomeView with no bar.",
+        "Badges: exchange shows unread threads; notifications shows the unread count.",
+        "On background: UsageEvents.flush and LiveUpdates.stop.",
+        "On active: outbox flush, OfflinePrefetch, unread refreshes, LiveUpdates.start, and a /me refresh on a background→active return (ForegroundReturn; owner decision, 2026-10-02).",
+        "The launch .task does NOT await /me: a cold launch with no signal once waited 16s."
+      ],
+      "iosFiles": [
+        "Agrent/AgrentApp.swift",
+        "Agrent/Config.swift"
+      ],
+      "iosTests": [
+        "Tests/CurrentUserRefreshTests.swift",
+        "Tests/SignOutHygieneTests.swift",
+        "Tests/AuthMessageTests.swift"
+      ],
+      "iosPlatformApis": [
+        "App/Scene lifecycle (scenePhase)",
+        "TabView badges",
+        "AccessibilityNotification.Announcement"
+      ],
+      "androidApproach": "Single activity (MainActivity, singleTask, as in the skeleton). Application.onCreate keeps the iOS order: Sentry first, then locale and OkHttp with no Cache, then cleanup of temporary preview/generated files. An AuthState sealed class is collected in setContent and routes to screens. The shell is a Scaffold with topBar, bottomBar=AgrentNavigationBar with BadgedBox, and an outbox banner slot above content. A ProcessLifecycleOwner observer maps ON_START to the foreground work (a /me refresh only on a return, not on cold start) and ON_STOP to flush/stop. Use the SplashScreen API without keepOnScreenCondition on network. Announce a refusal with a LiveRegion (Polite/Assertive) after a delay.",
+      "size": "L",
+      "dependsOn": [
+        "Router, routes and per-tab stacks (AppRouter, AppRoute, RoutedStack)",
+        "Bottom tab bar: AppSurface and BottomTabsStore, synced with web and server",
+        "Crash reporting (Sentry, scrubbed, release-only DSN)"
+      ],
+      "roleOrFlagGating": "MECHANISATOR → single operator screen; suspended/deletion-pending states gate the shell"
+    },
+    {
+      "name": "UI-test fixture seam (UITestSeam, FixtureURLProtocol, FixtureCatalogue), Debug-only",
+      "purpose": "Run the real app against synthetic fixture JSON for UI tests and accessibility screenshots, with writes refused, while guaranteeing the seam cannot reach a Release build.",
+      "screens": [
+        "Whole app under fixtures"
+      ],
+      "endpoints": [
+        "All GETs served from fixtures (byPathAndQuery first, then byPath)",
+        "Any write → 501 WRITE_REFUSED; unknown route → 501 NO_FIXTURE; fixture missing from bundle → 500 FIXTURE_MISSING, all in the {\"error\":{\"code\",\"message\"}} envelope",
+        "The assistant stream POST is answered from assistant-stream-answer.txt (text/event-stream) only under AGRENT_UITEST_ASSISTANT"
+      ],
+      "rules": [
+        "Launch argument AGRENT_UITEST_FIXTURES, with NO leading dash (a dash makes it an NSUserDefaults key).",
+        "Companion arguments: AGRENT_UITEST_OFFLINE (everything fails notConnectedToInternet except /me and the farm list); AGRENT_UITEST_OPERATOR; AGRENT_UITEST_ASSISTANT; AGRENT_UITEST_LINK_ON_RETURN=<path>.",
+        "Stub tokens expire at distantFuture. openingState returns .signedIn under the seam. Sign-out under the seam never clears a real session.",
+        "FixtureURLProtocol sits FIRST in protocolClasses, canInit only while the seam is active, with cacheStoragePolicy .notAllowed. MapKit tiles bypass it.",
+        "FixtureCatalogue is a pure path→fixture table built from the app's OWN path builders, with fixed ids (loc_synthetic_1, thr_synthetic_1, tsk_fixture_fieldop, ast_fixture_tractor, par_holes/par_simple/par_nogeom, …). inFixtureFarm maps /api/t// to the pinned 'agrent'. Duplicate keys hit preconditionFailure.",
+        "About 97 synthetic fixtures. Tests/Fixtures/README documents provenance (no real names, geometry, conversations, national IDs or emails; EUR only). FixtureSeamTests decodes every fixture with the app's decoders.",
+        "Release exclusion, layer 1: #if DEBUG in every seam file and around every reference.",
+        "Release exclusion, layer 2: project.yml Release EXCLUDED_SOURCE_FILE_NAMES covers Agrent/Debug/* and Tests/Fixtures/*.",
+        "Release exclusion, layer 3: the CI Python guard checks isActive is exactly arguments.contains(launchArgument), the argument is a dash-less literal, and tripwires fire if the declarations go missing.",
+        "Release exclusion, layer 4: the CI build step builds Release and runs .github/scripts/seam-scan.py over the Release and Debug .app; testflight.yml scans the archive."
+      ],
+      "iosFiles": [
+        "Agrent/Debug/UITestSeam.swift",
+        "Agrent/Debug/FixtureURLProtocol.swift",
+        "Agrent/Debug/FixtureCatalogue.swift",
+        "Tests/Fixtures/",
+        "project.yml",
+        ".github/workflows/ci.yml",
+        ".github/scripts/seam-scan.py"
+      ],
+      "iosTests": [
+        "Tests/FixtureSeamTests.swift",
+        "A11yShots/A11yShotsTests.swift"
+      ],
+      "iosPlatformApis": [
+        "URLProtocol",
+        "ProcessInfo.arguments",
+        "Bundle.main resources"
+      ],
+      "androidApproach": "Put FixtureInterceptor (an OkHttp Interceptor added FIRST) and FixtureCatalogue under app/src/debug/java and fixtures under app/src/debug/assets/fixtures. app/src/release holds a no-op NetworkSeam implementation, so code naming the seam never compiles into release. Activate through an instrumentation argument (InstrumentationRegistry.getArguments) or an intent extra read once in the debug Application; never through a persisted preference. Mirror the refusals (501 WRITE_REFUSED, 501 NO_FIXTURE, 500 FIXTURE_MISSING) with the server's error envelope. Build the catalogue from the app's own path builders. Map tiles bypass the interceptor (they come from the map SDK's own client). Copy fixtures from agrent-ios with a sync script that records SHA and sha256 (or share a fixtures repo; an open question). Release check: assembleRelease, then scan classes.dex (apkanalyzer dex packages / dexdump) and the assets for FixtureInterceptor, FixtureCatalogue, UITestSeam, AGRENT_UITEST and fixtures/, with a positive control against the debug APK. Run the same scan in the Play upload workflow over the AAB.",
+      "size": "L",
+      "dependsOn": [
+        "Router, routes and per-tab stacks (AppRouter, AppRoute, RoutedStack)"
+      ],
+      "roleOrFlagGating": "Debug builds only; AGRENT_UITEST_OPERATOR simulates MECHANISATOR; AGRENT_UITEST_ASSISTANT enables the assistant stream fixture"
+    },
+    {
+      "name": "Accessibility screenshot harness (A11yShots)",
+      "purpose": "Photograph the app on fixtures across text size, contrast and appearance variants, so stacking, separators and «Слънце» can be compared by eye.",
+      "screens": [
+        "About 40 screens on fixtures"
+      ],
+      "endpoints": [],
+      "rules": [
+        "scripts/a11y-shots.sh runs five variants, each a fresh install and launch: default (large/dark), ax5 (AX XXXL/dark), contrast-high (large, Increase Contrast, dark), light, and sunlight (large, Increase Contrast, LIGHT).",
+        "sunlight is the only variant that shows the highContrast arm.",
+        "Settings are set per variant with simctl and restored on exit. An unknown VARIANT is an error, not an empty run.",
+        "Output stays outside the repo."
+      ],
+      "iosFiles": [
+        "scripts/a11y-shots.sh",
+        "A11yShots/A11yShotsTests.swift"
+      ],
+      "iosTests": [
+        "A11yShots/A11yShotsTests.swift"
+      ],
+      "iosPlatformApis": [
+        "XCUITest",
+        "xcrun simctl ui (content_size, increase_contrast, appearance)"
+      ],
+      "androidApproach": "Use Roborazzi or Paparazzi JVM screenshot tests for composables, run in the same five variants: fontScale 1.0/2.0 and uiMode night/notnight, with the highContrast arm forced through the theme parameter, since Paparazzi cannot set UiModeManager contrast. Add an emulator script (scripts/a11y-shots.sh) for whole-app shots on the fixture seam: adb shell settings put system font_scale, cmd uimode night yes/no, and the contrast setting on API 34. It restores settings on exit and writes output outside the repo. An unknown variant fails the run.",
+      "size": "M",
+      "dependsOn": [
+        "UI-test fixture seam (UITestSeam, FixtureURLProtocol, FixtureCatalogue), Debug-only",
+        "Theme picker (Автоматично / Светла / Тъмна) and «Слънце» high contrast"
+      ],
+      "roleOrFlagGating": "Debug/test only"
+    },
+    {
+      "name": "Crash reporting (Sentry, scrubbed, release-only DSN)",
+      "purpose": "Report crashes, hangs and terminations from TestFlight/Play builds to the same Sentry the web uses, without sending personal data, URLs or screen content.",
+      "screens": [],
+      "endpoints": [
+        "Sentry EU ingest (DSN from build config)"
+      ],
+      "rules": [
+        "#494; owner 2026-11-01: 'Sentry, like the web'. EU region. It is the only third-party SPM package.",
+        "The DSN comes from Info.plist AgrentSentryDSN ← AGRENT_SENTRY_DSN, set only in the TestFlight archive. Anything that is not https starts nothing.",
+        "Off: sendDefaultPii; screenshots; view hierarchy; network breadcrumbs, tracking and failed requests; file I/O and CoreData tracing; user-interaction tracing.",
+        "On: app hangs (2s), watchdog termination, MetricKit (no raw payload), tracesSampleRate 0.02.",
+        "The scrub removes user, request and serverName. Breadcrumbs are dropped by category (http, xhr, fetch, touch, ui.click, console, query) and by data field (url, path, request, to, from, title).",
+        "App Store privacy label: not linked, not tracking. CrashReporting starts first in init."
+      ],
+      "iosFiles": [
+        "Agrent/Diagnostics/CrashReporting.swift",
+        "project.yml"
+      ],
+      "iosTests": [
+        "Tests/CrashReportingTests.swift",
+        "Tests/PrivacyManifestTests.swift"
+      ],
+      "iosPlatformApis": [
+        "Sentry Cocoa SDK",
+        "MetricKit",
+        "PrivacyInfo.xcprivacy"
+      ],
+      "androidApproach": "Use io.sentry:sentry-android with auto-init DISABLED (manifest meta-data io.sentry.auto-init=false) and SentryAndroid.init in Application.onCreate. Options: isSendDefaultPii=false, isAttachScreenshot=false, isAttachViewHierarchy=false, network event breadcrumbs, user-interaction breadcrumbs and tracing all off, no SentryOkHttpInterceptor, isAnrEnabled with anrTimeoutIntervalMillis=2000, tracesSampleRate=0.02, and beforeSend/beforeBreadcrumb applying the same scrub. The DSN is injected via BuildConfig only in the release CI job (Gradle property from a secret); a non-https value means no init. Upload the R8 mapping with the Sentry Gradle plugin, its auth token a CI secret. Play Data safety: crash logs and diagnostics, not linked, not shared for ads. Port CrashReportingTests as JVM tests over the options builder and scrubber.",
+      "size": "M",
+      "dependsOn": [],
+      "roleOrFlagGating": "Release builds with a DSN only"
+    },
+    {
+      "name": "Usage events (fixed-vocabulary telemetry)",
+      "purpose": "Count which surfaces and actions are used, per farm, with a fixed vocabulary and no identifiers or text, so product decisions have data.",
+      "screens": [],
+      "endpoints": [
+        "POST /api/t/{slug}/usage-events body {\"events\": [{\"name\", \"surface\"?, \"at\"}]} (max 50 per request; no idempotency key)"
+      ],
+      "rules": [
+        "#493. 26 fixed names (screen_opened, treatment_saved, …, parcel_located). surface is an AppSurface raw value, mechanisator_home, or profile.",
+        "Gated on flag usage.events from /api/auth/me.",
+        "Memory only, per farm. Sent at 20 events, on a 120s timer, and on background; at most 50 per request.",
+        "A 403 or 404 stops sending for the session. Other failures drop the batch silently.",
+        "reset() on sign-out. No ids or text are ever sent. X-Agrent-Client tells the server the platform; the server's KNOWN_PLATFORMS already includes 'android'."
+      ],
+      "iosFiles": [
+        "Agrent/Diagnostics/UsageEvents.swift"
+      ],
+      "iosTests": [
+        "Tests/UsageEventsTests.swift"
+      ],
+      "iosPlatformApis": [
+        "Timer",
+        "scenePhase"
+      ],
+      "androidApproach": "An app-scoped UsageEvents object with an in-memory per-farm buffer guarded by a Mutex. Flush on 20 events, on a 120s coroutine ticker, and on ProcessLifecycleOwner ON_STOP (best effort in an application CoroutineScope; no WorkManager, because loss is acceptable). Names are an enum class with the same wire strings. Gate on the usage.events flag and reset on sign-out. Port UsageEventsTests with a fake clock and transport.",
+      "size": "S",
+      "dependsOn": [
+        "Bottom tab bar: AppSurface and BottomTabsStore, synced with web and server"
+      ],
+      "roleOrFlagGating": "flag usage.events"
+    },
+    {
+      "name": "Logging (Log, LoggablePath, Trace)",
+      "purpose": "Log enough to diagnose without ever writing tokens, bodies or query strings to the device log.",
+      "screens": [],
+      "endpoints": [],
+      "rules": [
+        "os.Logger with subsystem bg.agrent.app and categories auth/api/cache.",
+        "Never log tokens, bodies or query strings. LoggablePath strips the query at construction. summary(for:) keeps status, code and retry-after, never the message.",
+        "Trace writes the debug-only diag.log in Documents and is a no-op in Release."
+      ],
+      "iosFiles": [
+        "Agrent/Diagnostics/Log.swift",
+        "Agrent/Diagnostics/Trace.swift"
+      ],
+      "iosTests": [],
+      "iosPlatformApis": [
+        "os.Logger"
+      ],
+      "androidApproach": "A thin `object Log` over android.util.Log with tags agrent.auth/api/cache. A LoggablePath value class strips query and fragment at construction. Never add OkHttp HttpLoggingInterceptor, which logs headers (Authorization) and full URLs. Trace lives in src/debug and writes filesDir/diag.log, with a no-op in src/release. Add JVM tests for LoggablePath (iOS has none: a gap to close) and a Detekt rule banning android.util.Log outside Log.kt.",
+      "size": "S",
+      "dependsOn": [],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "App version and admin Diagnostics screen",
+      "purpose": "Show which build is running, and give an admin a read-only view of resolved flags, freshness and the client headers, for support.",
+      "screens": [
+        "Профил (version line «0.1.0 (5.1)»)",
+        "Админ → Диагностика"
+      ],
+      "endpoints": [
+        "GET /api/auth/me (flags)"
+      ],
+      "rules": [
+        "AppVersion is CFBundleShortVersionString plus CFBundleVersion (TestFlight run.attempt) (#393).",
+        "Diagnostics ships in Release and is admin-only.",
+        "It shows flags resolved as вкл./изкл., lastFreshAt via BgDate.clockSeconds, the X-Agrent-Client value, and x-agrent-client-version/contractVersion.",
+        "It shows nothing personal and has no refresh button.",
+        "Every request carries X-Agrent-Client: ios/<major>.<minor> (telemetry) and x-agrent-client-version: <contract> (the server's 426 gate; API_CONTRACT_VERSION 3, MINIMUM_SUPPORTED_CLIENT_VERSION 1)."
+      ],
+      "iosFiles": [
+        "Agrent/Core/AppVersion.swift",
+        "Agrent/Admin/DiagnosticsView.swift"
+      ],
+      "iosTests": [
+        "Tests/AppVersionTests.swift",
+        "Tests/FeatureFlagsTests.swift",
+        "Tests/ClientHeaderTests.swift"
+      ],
+      "iosPlatformApis": [
+        "Bundle.main.infoDictionary"
+      ],
+      "androidApproach": "Read BuildConfig.VERSION_NAME and VERSION_CODE. versionCode must be a monotonically increasing Int, e.g. derived from the CI run number and attempt. A DiagnosticsScreen in Админ, admin-only, shows the same fields through BgDate. ClientHeader is an OkHttp interceptor stamping X-Agrent-Client: android/<major>.<minor> and x-agrent-client-version, with a test that fails on any unstamped request.",
+      "size": "S",
+      "dependsOn": [
+        "BgDate: one formatter and parser for every date"
+      ],
+      "roleOrFlagGating": "Diagnostics: canAdmin"
+    },
+    {
+      "name": "In-app browser",
+      "purpose": "Open external http(s) links (public farm pages, sources) in a system browser sheet tinted with the accent, never a WebView.",
+      "screens": [
+        "Public farm pages, farm directory links, news sources"
+      ],
+      "endpoints": [],
+      "rules": [
+        "SFSafariViewController for http(s) only, tinted accent."
+      ],
+      "iosFiles": [
+        "Agrent/Design/InAppBrowser.swift"
+      ],
+      "iosTests": [
+        "Tests/FarmDirectoryTests.swift",
+        "Tests/PublicFarmTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SFSafariViewController"
+      ],
+      "androidApproach": "Use androidx.browser CustomTabsIntent (already a dependency for PKCE) with setDefaultColorSchemeParams toolbar=Surface.bar and setShareState. Refuse any scheme other than http/https.",
+      "size": "S",
+      "dependsOn": [
+        "Palette: semantic colour roles with measured contrast"
+      ],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "«Предстои» placeholder",
+      "purpose": "State honestly that a surface is not built in the app yet and point to the web app, instead of hiding it or faking it.",
+      "screens": [
+        "ComingSoonView"
+      ],
+      "endpoints": [],
+      "rules": [
+        "Copy is «Предстои» plus a pointer to the web app."
+      ],
+      "iosFiles": [
+        "Agrent/Placeholder/ComingSoonView.swift"
+      ],
+      "iosTests": [
+        "Tests/ParityGapTests.swift"
+      ],
+      "iosPlatformApis": [],
+      "androidApproach": "A ComingSoonScreen composable using EmptyState, routed for any AppSurface or AppRoute not yet built during the phased port. A ParityGap-style JVM test lists which surfaces still show it.",
+      "size": "S",
+      "dependsOn": [
+        "State views: error, empty, refusal, withheld and stale"
+      ],
+      "roleOrFlagGating": "none"
+    },
+    {
+      "name": "House CI guards ported to Android (Lint, Detekt, Konsist, workflow steps)",
+      "purpose": "Carry the iOS repo's CI guards (dates, commodities, colours, spoken sheet actions, interpunct, credentials, seam, warnings) over to Android, so they apply from the first commit.",
+      "screens": [],
+      "endpoints": [],
+      "rules": [
+        "Dates go through BgDate; chart axes use BgDate.",
+        ".commodity/.cropType usage requires CommodityName.",
+        "Semantic colours come from Palette only.",
+        "Every sheet confirm/cancel action is nameable by voice.",
+        "`·` appears only via MetaSeparator.",
+        "No token- or JWT-shaped strings anywhere, fixtures included (github_pat/ghp_/gho_ and eyJ…).",
+        "Every unit-test target is in the scheme.",
+        "The UI test seam is DEBUG-only and the Release scan passes.",
+        "Vendored tokens are unmodified.",
+        "No new source warnings and no deprecated APIs.",
+        "Generated files are not tracked.",
+        "Farm paths come from FarmPath (no hard-coded 'agrent' slug outside fixtures and migration).",
+        "Every built path exists on the server (RouteContractTests against agri-saas-routes.txt)."
+      ],
+      "iosFiles": [
+        ".github/workflows/ci.yml",
+        ".github/scripts/seam-scan.py",
+        "scripts/check.sh"
+      ],
+      "iosTests": [
+        "Tests/RouteContractTests.swift",
+        "Tests/ListChromeTests.swift",
+        "Tests/FormSurfaceTests.swift"
+      ],
+      "iosPlatformApis": [],
+      "androidApproach": "Use three layers. (1) Custom Android Lint checks in a :lint-rules module for API-shaped rules: banned DateTimeFormatter, Color literals, raw TextField, missing contentDescription. (2) Konsist (or Detekt custom rules) tests for source-shaped rules: '·' literal, CommodityName co-usage, push-site-only FloatingBack, haptic site list, chart scrub ratchet. (3) Workflow steps: a gitleaks-style credential scan including fixtures, the tokens --check, the release APK seam scan, a route-contract test against a vendored agri-saas-routes.txt, `allWarningsAsErrors` in Kotlin compiler options, and `lint { warningsAsErrors = true; abortOnError = true }`. Give each source-reading rule a positive control. A scripts/check.sh runs assemble + test + lint + detekt.",
+      "size": "L",
+      "dependsOn": [],
+      "roleOrFlagGating": "none"
+    }
+  ],
+  "crossCutting": [
+    "Every user-visible string is Bulgarian, held in res/values. Error text goes through UserMessage (Cyrillic, ends with a full stop); the server's English message is never shown.",
+    "Explicit bg-BG locale everywhere: BgDate, number formatting (decimal comma), plurals, TextStyle localeList. Never depend on the device default locale, which is often en with region BG.",
+    "Token-driven theming. A Kotlin emitter in agri-saas plus a hash-checked vendoring script is the only way colours enter the app, and Material You dynamic colour is turned off.",
+    "Accessibility at fontScale 2.0, TalkBack, Voice Access and high contrast is a first-class acceptance criterion for every screen. Compose UI tests and screenshot variants mirror A11yShots' five variants.",
+    "Per-user state reset on sign-out (BottomTabsStore, PushInbox, UsageEvents, router back stacks, caches) through one SessionReset registry, with a test that fails on any app-scoped singleton not registered with it (mirrors iOS SessionReset/SignOutHygieneTests).",
+    "SessionEpoch: optimistic writes (bottom tabs) and the pending push link are bound to the session epoch, so a sign-out or farm switch cannot apply stale results.",
+    "Per-farm scoping: the router, caches and usage buffers rebuild on a farm switch (key(farm.slug)); only ResponseCache, keyed by user + farm, touches disk.",
+    "Every request stamped through ClientHeader (X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>), with no OkHttp disk cache (mirror NoURLCache).",
+    "A Debug/Release separation enforced by source sets plus a release artifact scan, not by `if (BuildConfig.DEBUG)` branches.",
+    "Owner rulings are dated and record decisions (gold accent, Начало pinned first, lower-left back, top-right create, «Слънце» via system contrast, menu groups). Android must either adopt each ruling or get a new ruling, recorded in PARITY.md / ROADMAP.md.",
+    "Role gating: MECHANISATOR always gets an explicit `when` arm (no `else`), and a stored preference never grants a surface.",
+    "Feature flags from /api/auth/me (social.channels, library, usage.events) are read per render and never cached as a grant.",
+    "Synthetic fixtures only (public repo): no real names, geometry, conversations, national IDs, emails or token-shaped strings."
+  ],
+  "traps": [
+    {
+      "trap": "The device locale is en_BG, so default-locale formatting prints English dates and month names.",
+      "evidence": "BgDate.swift header: 'the device reported en_BG and Date.formatted printed English'. monthShort uses the standalone 'LLL' pattern because the bg_BG month skeleton produced a number.",
+      "androidImplication": "Never use Locale.getDefault() or DateUtils. Pass Locale.forLanguageTag(\"bg-BG\") explicitly, and run the golden-string tests BOTH on the JVM and on a device: JVM CLDR and Android ICU disagree on abbreviated month and weekday forms, so a green JVM test proves nothing about the phone."
+    },
+    {
+      "trap": "White text on the gold accent fails contrast, and Material3 defaults onPrimary to white and can apply dynamic colour.",
+      "evidence": "Palette.swift: onAccent exists because white on gold measured 2.10:1. ActionButton prominentButton() applies onAccent.",
+      "androidImplication": "Build the ColorScheme from Palette with onPrimary=onAccent, disable dynamicColor (dynamicLightColorScheme) entirely, and port PaletteTokenTests' WCAG assertions so a Material default cannot slip in."
+    },
+    {
+      "trap": "«Слънце» (high contrast) inherits from LIGHT, not dark. Increase Contrast in DARK appearance stays on the dark arm.",
+      "evidence": "agri-saas CLAUDE.md Epic 51: a `?? dark` default shipped 58 wrong colours to iOS. scripts/a11y-shots.sh: 'Palette maps Increase Contrast to it in LIGHT appearance only'.",
+      "androidImplication": "The Kotlin emitter must reuse generate-tokens.mjs's CASCADE constant rather than restating it. Theme resolution must apply highContrast only when the resolved appearance is light, with a JVM test for all four (appearance × contrast) combinations."
+    },
+    {
+      "trap": "The stored bottom-tab order is nil (never chosen) versus [] (deliberately cleared), and the order is a preference, never a grant.",
+      "evidence": "BottomTabsStore.swift: stored is [String]?; savedOrder never writes []; permitted is re-resolved on every read; bar(for:) filters out surfaces that are not permitted.",
+      "androidImplication": "kotlinx.serialization with coerceInputValues or default values can collapse null into empty. Use List<String>? with explicitNulls and test both. Always intersect with role-permitted surfaces at render time; a MECHANISATOR whose stored order lists /exchange must not get an Exchange tab."
+    },
+    {
+      "trap": "Bottom-tab ids are web route suffixes shared with the server and the web. Renaming one breaks both.",
+      "evidence": "AppSurface raw values (/journal, /grain/calculator, /farm-tasks, …). agri-saas nav-vocabulary.md lists the /exchange and /trends path strings as load-bearing, shared with the iOS bottom-tab order. PUT /api/account/bottom-tabs is capped at 12.",
+      "androidImplication": "Android must use the identical strings as enum wire values, and must keep web ids it does not display at their indexes when saving (savedOrder), or a save from Android silently reorders the person's web bar."
+    },
+    {
+      "trap": "The debug fixture seam leaking into a release build.",
+      "evidence": "project.yml Release EXCLUDED_SOURCE_FILE_NAMES; the CI guard 'The UI test seam is DEBUG-only'; seam-scan.py over the Release .app and the TestFlight archive.",
+      "androidImplication": "`if (BuildConfig.DEBUG)` still compiles the classes and their string constants into the release dex, and R8 may not strip strings or assets. Put the seam in src/debug only, give src/release a no-op, and scan the release APK/AAB (classes and assets) for seam names, with a positive control against the debug build."
+    },
+    {
+      "trap": "A launch argument with a leading dash became a persisted NSUserDefaults key.",
+      "evidence": "UITestSeam.swift: launchArgument AGRENT_UITEST_FIXTURES deliberately has no leading dash; the CI guard asserts it.",
+      "androidImplication": "Activate the seam only from instrumentation arguments or a launch intent extra read once, never from SharedPreferences or DataStore. A persisted switch would keep a debug install on fixtures after the test, or survive a reinstall through Auto Backup."
+    },
+    {
+      "trap": "Opaque bars turn into tinted bars on scroll.",
+      "evidence": "SolidChrome.swift: the scroll-edge appearance stays transparent because an opaque one hid large titles on iOS 26; the bar is otherwise opaque on page colour with a hairline.",
+      "androidImplication": "Material3 TopAppBar changes to scrolledContainerColor (a tonal surface tint) when content scrolls under it. Set containerColor == scrolledContainerColor and tonalElevation 0, or the 'solid chrome' contrast measurements stop holding."
+    },
+    {
+      "trap": "The system search prompt fails contrast.",
+      "evidence": "SearchField.swift: the app draws its own field because the .searchable prompt measured 3.12:1. The owner chose contrast over hide-on-scroll and Cancel (2026-10-08).",
+      "androidImplication": "Material3 SearchBar/DockedSearchBar placeholder colours (onSurfaceVariant) are not measured against Agrent tokens. Use an app-drawn field with a Palette placeholder colour, and measure it in the Palette tests."
+    },
+    {
+      "trap": "Blocking the first screen on /api/auth/me.",
+      "evidence": "AgrentApp.swift: the launch .task does not await /me, because a cold launch with no signal once waited 16s. /me refreshes only on a background→active return (ForegroundReturn).",
+      "androidImplication": "Do not use SplashScreen keepOnScreenCondition, or gate the NavHost, on a network call. Render the cached shell and refresh /me in the background, and only on ON_START after a prior ON_STOP."
+    },
+    {
+      "trap": "Sentry SDK defaults collect URLs, screenshots and user data.",
+      "evidence": "CrashReporting.swift turns off PII, screenshots, view hierarchy, network breadcrumbs and interaction tracing, and scrubs breadcrumb fields url/path/request/to/from/title.",
+      "androidImplication": "sentry-android auto-initialises from a ContentProvider BEFORE your options are applied, and its OkHttp and Compose integrations add URL and navigation breadcrumbs. Disable auto-init, do not add SentryOkHttpInterceptor or the navigation integration, and apply beforeBreadcrumb scrubbing; navigation breadcrumbs carry route args such as thread ids."
+    },
+    {
+      "trap": "A push link must never close a form the person is filling in.",
+      "evidence": "AppRouter.open(): when more sheets than covers are presented (a form, question or picker), it WAITS and never closes them. Closable covers are closed lowest-first and retried every 250ms.",
+      "androidImplication": "A naive notification tap → navController.navigate() pops dialogs and bottom sheets and discards typed text. Every dialog/sheet must register with a PresentedSheets registry that AppRouter consults, and its state must survive process death (rememberSaveable/SavedStateHandle)."
+    },
+    {
+      "trap": "Protocol-relative and unprefixed push paths.",
+      "evidence": "PushLink.parse accepts only paths starting with '/' and not '//'. /channels/for-you must match before /channels/{id}. An unprefixed /farm-tasks/{id} is valid only inFarm.",
+      "androidImplication": "Uri.parse(\"//evil/x\") reads 'evil' as an authority. Reject before parsing, keep the pattern order, and share the iOS test vectors file so both parsers grade the same inputs."
+    },
+    {
+      "trap": "The server has no Android push platform.",
+      "evidence": "agri-saas prisma/schema/automation.prisma: enum PushPlatform { WEB IOS }. PushSubscription has an iOS shape check. Native push is sent through APNs (sendApnsToUser).",
+      "androidImplication": "Push links cannot work on Android until agri-saas adds ANDROID to PushPlatform, an FCM sender (an outbound host), a registration shape on POST /api/t/{slug}/push-subscriptions, and person-push-send support. That is server work to schedule before the Android notifications phase."
+    },
+    {
+      "trap": "App Links verification can be blocked by the Edge middleware.",
+      "evidence": "agri-saas src/lib/auth/guard.ts opens '/.well-known/apple-app-site-association' as an EXACT public path ('EXACT, not a /.well-known/ prefix'). The repo has no assetlinks.json route.",
+      "androidImplication": "/.well-known/assetlinks.json must be added as a route AND as its own exact public-path entry, or Google's verifier is refused and /f/{handle} links open in the browser with no error anywhere."
+    },
+    {
+      "trap": "Plural markup leaked raw text.",
+      "evidence": "Plural.swift: explicit Bulgarian forms, because `inflect: true` markup leaked raw into the UI.",
+      "androidImplication": "Use <plurals> with getQuantityString (bg has one/other) and golden-test 0, 1, 2, 5, 11 and 21. Never build counts by string concatenation; a missing quantity item returns the 'other' form silently."
+    },
+    {
+      "trap": "A banner above the list broke pull-to-refresh.",
+      "evidence": "StateViews.swift: StaleBanner was removed on owner instruction because it broke pull-to-refresh.",
+      "androidImplication": "Keep stale/withheld notes INSIDE the scrollable content under PullToRefreshBox; a fixed header above it fights nested scroll."
+    },
+    {
+      "trap": "Do not port the iOS-only workarounds.",
+      "evidence": "TabPress/TabBarPressObserver (iOS 27 tab-bar dead zone, 1s latePress, 80ms grace), BulgarianLayout's UIAlertController priming, InlineTitle's principal title, and SwipeBack's interactivePopGestureRecognizer override.",
+      "androidImplication": "Mark these 'not applicable' in PARITY.md rather than reimplementing them. A literal port adds latency and bugs. Android's own pitfalls are predictive back, insets, and the font-scale curve."
+    },
+    {
+      "trap": "Voice Control alias names have no Android equivalent.",
+      "evidence": "Accessibility.swift: accessibilityInputLabels lists Bulgarian first, then English, because Voice Control listens in the device language. A CI rule counts sheet actions against input labels.",
+      "androidImplication": "Voice Access matches visible text or contentDescription only. An icon-only control with a Bulgarian contentDescription cannot be said in English on an en-locale device; Voice Access falls back to numbers. Visible text labels on primary actions are the only real mitigation."
+    },
+    {
+      "trap": "Haptics firing on background work.",
+      "evidence": "Haptics.swift and HapticSiteTests: exactly six user-write sites; never for poll, refresh or outbox drain.",
+      "androidImplication": "Keep haptics in UI-event handlers, never in ViewModel completion flows that also run during outbox replay. Pin the site list with a source test."
+    },
+    {
+      "trap": "Back must be blocked during a save, but never trap the user.",
+      "evidence": "FloatingBack.swift: SwipeBack.holds disables the edge swipe during a save.",
+      "androidImplication": "BackHandler(enabled = isSaving) must intercept both the gesture and the predictive-back animation. Test that it is released on success AND on failure; a stuck handler makes the screen inescapable."
+    },
+    {
+      "trap": "Writes must never reach production from tests or screenshots.",
+      "evidence": "FixtureURLProtocol refuses every write with 501 WRITE_REFUSED. House rule: outward-facing writes ship unfired; A11yShots never writes to production.",
+      "androidImplication": "The fixture interceptor must be FIRST in the OkHttp chain and must short-circuit before the auth and network interceptors, with a test that a POST under the seam never opens a socket (MockWebServer with zero requests as the control)."
+    }
+  ],
+  "openQuestions": [
+    {
+      "question": "Does agri-saas get a Kotlin token emitter in generate-tokens.mjs, or does Android parse a vendored tokens.json itself?",
+      "why": "Tokens.swift is generated server-side with the CASCADE in one place. A second cascade written by hand in Android is exactly how «Слънце» shipped 58 wrong colours on iOS.",
+      "options": [
+        "Add a Kotlin emitter to agri-saas generate-tokens.mjs, emitting design/Tokens.kt and checked by tokens:check (vendored like iOS)",
+        "Vendor tokens.json and generate Kotlin in an agrent-android Gradle task that reimplements CASCADE",
+        "Vendor iOS's Tokens.swift and transpile it"
+      ],
+      "recommended": "Add the Kotlin emitter to agri-saas generate-tokens.mjs and vendor Tokens.kt with the same SHA + sha256 header and --check."
+    },
+    {
+      "question": "Should Android keep the lower-left floating back disc and «Затвори» disc, or rely on system back (gesture/predictive back) plus a top-bar back arrow?",
+      "why": "The owner ruled the lower-left disc for iOS (2026-11-19) for thumb reach. Android already has a universal system back gesture and a navigation-bar back button, so a second back control may be redundant, and it collides with the gesture area.",
+      "options": [
+        "Mirror iOS: lower-left 52dp disc, hide on scroll, plus system back",
+        "System back plus TopAppBar navigationIcon only (Material convention)",
+        "System back only on pushed screens; keep the lower-left «Затвори» only on full-screen sheets"
+      ],
+      "recommended": "Use system back plus a TopAppBar back arrow on pushed screens, keep a lower-left «Затвори» on full-screen sheets, and record this as an Android divergence in PARITY.md."
+    },
+    {
+      "question": "Where does the hamburger menu open on Android: a ModalNavigationDrawer from the left, a bottom sheet, or a dropdown?",
+      "why": "iOS uses nested dropdown menus from a leading button (owner, 2026-10-01 and 2026-11-16). Android's conventional equivalent is a navigation drawer, which supports grouped sections and badges natively.",
+      "options": [
+        "ModalNavigationDrawer with the four groups as expandable sections",
+        "ModalBottomSheet with expandable groups (reachable by thumb)",
+        "DropdownMenu with nested submenus (closest to iOS)"
+      ],
+      "recommended": "ModalNavigationDrawer with the four groups as sections, Админ last, unread badges, opened from the leading menu icon."
+    },
+    {
+      "question": "How should «Слънце» switch on, given that UiModeManager.getContrast() exists only on API 34+ and the minSdk is 26?",
+      "why": "On iOS the trigger is the system Increase Contrast setting in light mode, and «Слънце» is not a manual choice. Below Android 14 there is no public contrast signal, so many field phones would never see the high-contrast arm.",
+      "options": [
+        "System contrast level on API 34+ only (mirror iOS exactly; older phones never get it)",
+        "Add a fourth picker choice «Слънце» on Android (diverges from the owner ruling)",
+        "System contrast on 34+, plus the picker option only below 34"
+      ],
+      "recommended": "System contrast on API 34+ in light appearance (a threshold of contrast >= 0.5), with no manual choice, matching the ruling; revisit if field testing on older phones shows the need."
+    },
+    {
+      "question": "What is the minSdk, and does it stay at 26 as in the skeleton?",
+      "why": "It decides whether haptics need fallbacks (CONFIRM/REJECT need API 30), whether blur is available for the floating disc (API 31), whether there is a contrast signal (API 34), the POST_NOTIFICATIONS flow (API 33), and the predictive back animation (API 34).",
+      "options": [
+        "26 (skeleton; java.time without desugaring)",
+        "28",
+        "30"
+      ],
+      "recommended": "Keep 26, with documented fallbacks per feature, since farm phones are often old; revisit with Play Console device data after the first closed test."
+    },
+    {
+      "question": "Does the Android client send X-Agrent-Client: android/<major>.<minor> and the same x-agrent-client-version contract number?",
+      "why": "The server's usage counter already knows 'android', and the 426 gate reads x-agrent-client-version. The contract version must be raised only in a release that understands the newer contract, and Android will lag iOS.",
+      "options": [
+        "android/<major>.<minor> plus its own contract constant raised independently",
+        "Share one contract constant with iOS via a vendored file"
+      ],
+      "recommended": "Send android/<major>.<minor> and an Android-owned ClientHeader.contractVersion constant, starting at the current API_CONTRACT_VERSION (3) the client is written against, with the same 'every request is stamped' test."
+    },
+    {
+      "question": "Do the Android UI tests reuse iOS Tests/Fixtures (copied, hash-checked) or keep their own fixture set?",
+      "why": "About 97 synthetic fixtures already exist and FixtureSeamTests decodes them. Two diverging sets would mean two definitions of 'the server's shape'.",
+      "options": [
+        "Copy from agrent-ios via a sync script with source SHA + sha256 (like tokens)",
+        "Extract a shared fixtures repo or submodule used by both apps",
+        "Android writes its own fixtures"
+      ],
+      "recommended": "Copy from agrent-ios with a hash-checked sync script, and decode every fixture with the Android models in a JVM test."
+    },
+    {
+      "question": "Which chart library does Android use for trends, risk history and the calculator?",
+      "why": "iOS uses Swift Charts with a mandatory hold-then-slide scrub and a VoiceOver adjustable action. Android has no first-party charts, and the scrub and TalkBack semantics depend on how much control the library gives.",
+      "options": [
+        "Vico (Compose-native, maintained)",
+        "Hand-drawn Canvas charts behind an AgrentChart API",
+        "MPAndroidChart (View-based, legacy)"
+      ],
+      "recommended": "Vico behind an AgrentChart wrapper that owns the scrub gesture, semantics and BgDate axes, so the library can be swapped later."
+    },
+    {
+      "question": "Does Android use its own Sentry project/DSN, or the same project as iOS and the web, and who fills in the Play Data safety form?",
+      "why": "The owner chose 'Sentry, like the web', EU region (2026-11-01). Mixing platforms in one project complicates release health, and Play requires a Data safety declaration consistent with the scrub.",
+      "options": [
+        "A separate Android project in the same EU org",
+        "The same project as iOS with a platform tag"
+      ],
+      "recommended": "A separate Android Sentry project in the EU org, DSN injected only into the release CI build, Data safety declaring crash logs and diagnostics as not linked and not shared."
+    },
+    {
+      "question": "Is Android allowed to rely on agri-saas server changes (assetlinks.json, an ANDROID push platform with an FCM sender, the auth redirect allowlist for bg.agrent.android) in phase 1, or must those features be deferred?",
+      "why": "Deep links /f/{handle}, push links and sign-in itself each need a server change before the Android feature can work, and the server repo has its own review and deploy cadence.",
+      "options": [
+        "File the agri-saas issues now and sequence them ahead of the matching Android phases",
+        "Ship Android without push and App Links first; add them later"
+      ],
+      "recommended": "File the agri-saas issues at roadmap start: redirect allowlist (blocks sign-in), assetlinks.json route + exact public path, ANDROID PushPlatform + FCM. Sequence push after the shell, and do not ship Android notifications until the server sends FCM."
+    },
+    {
+      "question": "Does the bottom bar keep iOS's 'Начало pinned first; Задачи only in the menu' rules on Android?",
+      "why": "These are iOS owner rulings (2026-12-03, #714). The web's default bar includes /farm-tasks, and Material allows 3–5 destinations.",
+      "options": [
+        "Mirror iOS exactly",
+        "Allow Задачи as a choosable tab on Android"
+      ],
+      "recommended": "Mirror iOS exactly so a person's saved order means the same on both phones."
+    },
+    {
+      "question": "What fontScale threshold counts as an 'accessibility size' for row stacking on Android?",
+      "why": "iOS stacks AdaptiveRow and MetaRow unconditionally at DynamicTypeSize.isAccessibilitySize. Android has a continuous fontScale (up to 2.0, non-linear on 14+) with no such boundary.",
+      "options": [
+        "fontScale >= 1.3",
+        "fontScale >= 1.5",
+        "Measure-based: stack when the Row would overflow (SubcomposeLayout)"
+      ],
+      "recommended": "fontScale >= 1.3 as the stacking threshold, plus a measured fallback for rows that would still overflow, verified in screenshot variants at 1.0, 1.3 and 2.0."
+    },
+    {
+      "question": "Does Roboto/Noto render Bulgarian (locl) letterforms when the TextStyle localeList is bg, on API 26–35, or does the app need to bundle a font?",
+      "why": "iOS needed 'bg' first in AppleLanguages for SF Pro's Bulgarian forms. If Android's system font ignores the bg locl feature, Cyrillic will render with Russian letterforms (б, д, г, л, т shapes).",
+      "options": [
+        "System font with LocaleList(\"bg\") (verify on devices)",
+        "Bundle a font with Bulgarian locl, e.g. the web's self-hosted Onest"
+      ],
+      "recommended": "Verify on API 26, 30 and 35 devices first. If the locl forms do not appear, bundle the same family the web vendors, so the brand matches."
+    }
+  ]
+}

@@ -1,4 +1,24 @@
-# Agrent Android — plan
+# Agrent Android
+
+A native Android client for Agrent (Kotlin, Jetpack Compose, Material 3 on the Agrent tokens) that mirrors the
+Agrent iOS app at full parity and talks to the same agri-saas API at `https://app.agrent.bg`.
+
+**The plan is [ROADMAP.md](ROADMAP.md)**: phases P0–P19, one agent session per subphase, each with its own prompt,
+tests and owner device script. The owner's decisions of 2026-12-10 are in
+[docs/roadmap/DECISIONS.md](docs/roadmap/DECISIONS.md) and override everything else; the phase detail is under
+[docs/roadmap/phases/](docs/roadmap/phases/) and the research behind it under
+[docs/roadmap/research/](docs/roadmap/research/).
+
+**The 2026-09-20 plan below is superseded** and kept for its history and its traps. In particular, it no longer
+holds that Android needs no server change (P1 is a whole agri-saas track), that the `applicationId` is `bg.agrent`
+(it is `bg.agrent.app`, decision 4), that minSdk is 26 (it is 29, decision 12), that tokens live in
+`EncryptedSharedPreferences` (deprecated; P4 uses an AndroidKeyStore vault), or that the Field Journal slice is the
+first step (P0 resets the repository and P4 rebuilds the journal on the current iOS rules). The code it describes is
+deleted by P0.1; git history keeps it.
+
+---
+
+## Historical: the 2026-09-20 plan
 
 A native Android client for Agrent, talking to the **same** `app.agrent.bg` API
 the iOS app uses. No web code is reused and none is touched.
@@ -12,7 +32,7 @@ the decode bugs it already paid for are not repeated here. The reasoning is in
 
 ---
 
-## The short answer on reuse: the backend is already platform-neutral
+### The short answer on reuse: the backend is already platform-neutral
 
 Android needs **no server change** — one environment variable, appended.
 
@@ -55,7 +75,7 @@ still return 400. A single positive check cannot tell "enforcing" from
 
 ---
 
-## What the server already gives you
+### What the server already gives you
 
 | capability | endpoint / mechanism |
 |---|---|
@@ -84,7 +104,7 @@ allow" would satisfy even against an implementation allowing everything.
 
 ---
 
-## Proposed shape
+### Proposed shape
 
 Mirror the iOS slice so the two clients stay comparable, and so a bug in one is
 findable in the other.
@@ -122,7 +142,7 @@ app/src/main/java/bg/agrent/
 
 ---
 
-## First slice: Field Journal
+### First slice: Field Journal
 
 Same feature as iOS — auth, list, create — so the two can be diffed against
 each other and against the server.
@@ -134,7 +154,7 @@ iOS repo's history records two decode bugs found exactly that way.
 
 ---
 
-## Known traps, paid for already
+### Known traps, paid for already
 
 1. **`docker restart` does not reload `env_file`.** Recreate the container.
 2. **Two controls, not one.** "It works now" cannot distinguish enforcing from
@@ -148,7 +168,7 @@ iOS repo's history records two decode bugs found exactly that way.
 
 ---
 
-## Status
+### Status
 
 | | |
 |---|---|

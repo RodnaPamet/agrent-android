@@ -1,0 +1,1160 @@
+{
+  "area": "agronomy",
+  "summary": "Agronomy covers «Начало» (the launch dashboard of person-chosen blocks with a UIKit-driven news tape, Open-Meteo rainfall, WeatherKit weather, crop price tiles, campaign costs, МЗХ documents with AI key points, national campaign progress, satellite briefing and farm-activity blocks), «Риск по парцели» (sequential per-parcel NDVI/NDMI readings, plain-Bulgarian explanation, within-field spread, rain since the image, 14/30/60-day trend with cloud gaps, and an irreversible insurance enquiry with integer-cent premium arithmetic), weather (sheet, and an animated wind/isobar/cloud map overlay over a 170-point Open-Meteo grid), «Календари» (agronomic calendar by region with benchmarks, support rates and pest thresholds) plus the soil guide, and a flag-gated lunar calendar that strikes sowing advice on farm frost/spray warning days. 21 features, about 300 XCTests across roughly 27 test files. The biggest Android gaps are WeatherKit (no counterpart), the map overlay (XL, map-SDK dependent), a shared chart layer with Bulgarian axes and an accessible scrub, and the hold/drag/tap news tape.",
+  "features": [
+    {
+      "name": "Начало dashboard shell, block selection and order",
+      "purpose": "The launch screen and first tab: a List of the blocks the person picked, each loaded on its own, each opening something. The web calls it «Табло»; the phone calls it «Начало».",
+      "screens": [
+        "«Начало» tab (launch screen, first tab, #714)",
+        "«Избор на блокове» sheet (DashboardBlockPicker, always in edit mode: «Показани» / «Още блокове», «Готово»)",
+        "PushInviteRow card at the top, shared with «Задачи»"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/dashboard/ag (journal, tasks, lowStock, achievements, costs gating; enabledModules)",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "Blocks, in enum order: news, weather, rainfall, briefing, grainPrice, costs, mzhDocuments, campaign, journal, taskTrend, tasks, lowStock, achievements. Labels: «Новини», «Времето», «Валежи», «Сателитно обобщение», «Цени на моите култури», «Разходи», «Ново от МЗХ», «В страната», «Последни записи», «Създадени и завършени задачи», «Моите задачи», «Ниски наличности», «Постижения».",
+        "Default set (owner, 2026-12-03, #715): news, weather, rainfall, grainPrice, costs, mzhDocuments, campaign, tasks.",
+        "Preferences are per DEVICE (no server route): keys dashboard.blocks, dashboard.priceCommodity, and a one-time reset flag dashboard.nachaloSet2026 that moves an old saved arrangement onto the default set once (replaced, not merged).",
+        "Unknown stored block raw values are dropped, never fatal. Toggling on APPENDS; a move among the shown keeps hidden-but-stored blocks after them.",
+        "Sign-out removes the keys (SessionReset), so the next person starts from the default set.",
+        "Only blocks that are shown AND permitted are fetched; independent LoadState per block; loads run concurrently. Pull-to-refresh bypasses cache-first so cached data is not republished under the finger.",
+        "A block the person may not see is skipped but kept in their arrangement. Gates: costs -> calculator surface, news -> news surface. A block with no data is not drawn.",
+        "Module gate only for journal (JOURNAL), lowStock (INVENTORY), costs (GRAIN): «Не е включено за това стопанство.» shown only once /dashboard/ag has loaded WITHOUT that module (absence of a module is the signal, compared case-insensitively). Other blocks are deliberately unmapped.",
+        "No visible block: «Няма избрани блокове. Изберете какво да се показва.»",
+        "Block titles are FIRST ROWS (BlockTitleRow), not section headers, so they scroll away instead of pinning under the news tape (#732).",
+        "Every block opens something (owner, 2026-12-03): briefing -> «Риск», costs -> «Калкулатор», journal -> «Дневник», tasks -> «Задачи» or the task itself, weather -> weather sheet, campaign -> bulletin in the browser, price tile -> «Тенденции» on that crop. An action is offered only when the target surface is permitted; otherwise the block stays plain.",
+        "Rows that open things are real Buttons; cards containing charts use a tap gesture so the chart hold-to-read still works.",
+        "Picker: minus/plus circles red/green with glyph as second channel, 44pt; labels «Премахни X от Начало» / «Добави X към Начало»; drag handles plus accessibility actions «Премести нагоре/надолу»; footer «Плъзнете блок, за да го преместите. Блок без данни не се показва.»; «Готово» is the confirmation action with spoken input labels.",
+        "MECHANISATOR never sees «Начало»: /dashboard and /reports are outside the operator allowlist, every request would 403 operator_scope (AppSurface.isOperatorAllowed false for .dashboard)."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Dashboard/DashboardView.swift",
+        "/home/user/agrent-ios/Agrent/Dashboard/DashboardStore.swift",
+        "/home/user/agrent-ios/Agrent/Dashboard/DashboardBlock.swift",
+        "/home/user/agrent-ios/Agrent/Dashboard/DashboardModels.swift",
+        "/home/user/agrent-ios/Agrent/API/DashboardAPI.swift",
+        "/home/user/agrent-ios/Agrent/Tabs/AppSurface.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/DashboardScreenTests.swift (12: default set, toggle appends, move, unknown stored block)",
+        "/home/user/agrent-ios/Tests/NachaloBlocksTests.swift (33: owner's eight in order, one-time reset, sign-out, gating by surface and module, drag keeps hidden)",
+        "/home/user/agrent-ios/Tests/DashboardTests.swift (22: /dashboard/ag decode, null achievements, absent module, unknown journal kind/status, path matches spec)"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI List + EditMode + onMove",
+        "UserDefaults",
+        "Observation (@Observable @MainActor)",
+        "async let structured concurrency",
+        ".refreshable"
+      ],
+      "androidApproach": "NachaloScreen = LazyColumn of block items driven by a NachaloViewModel exposing one StateFlow<LoadState<T>> per block; loads in a supervisorScope with async per shown+permitted block. Preferences in a per-user Preferences DataStore (same three keys, same one-time migration), cleared by the Android SessionReset. Block picker as a ModalBottomSheet with a reorderable LazyColumn (sh.calvin.reorderable or a hand-rolled drag with detectDragGesturesAfterLongPress) plus semantics customActions «Премести нагоре/надолу» so TalkBack and Switch Access can reorder without dragging. Block titles are list items, not stickyHeader. Clickable rows use Modifier.clickable with Role.Button; chart cards use pointerInput tap so the chart's long-press scrub still works.",
+      "size": "L",
+      "dependsOn": [
+        "App shell + bottom tabs + BottomTabsStore.permitted",
+        "CurrentUser (/api/auth/me) and role",
+        "Feature: news tape",
+        "Feature: weather/rainfall cards",
+        "Feature: crop price tiles",
+        "Feature: campaign costs",
+        "Feature: МЗХ documents",
+        "Feature: «В страната»",
+        "Feature: satellite briefing",
+        "Feature: farm activity blocks",
+        "ResponseCache keyed by user+farm",
+        "SessionReset"
+      ],
+      "roleOrFlagGating": "Hidden for MECHANISATOR (operator_scope). Per-block: costs needs the calculator surface and the GRAIN module; news needs the news surface; journal needs JOURNAL; lowStock needs INVENTORY. No feature flag."
+    },
+    {
+      "name": "News tape (rolling headlines) and news topics",
+      "purpose": "A ticker of the ten most important headlines of the last two days, pinned at the top of «Начало», within the topics the person chose; tapping a headline opens the article.",
+      "screens": [
+        "News tape band pinned in the top safe-area inset of «Начало» (#732)",
+        "Still mode: newest headline as a button plus «Следваща новина»",
+        "«Теми на новините» sheet (NewsPreferencesView, opened from the newspaper glyph)",
+        "Article in the in-app browser"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/trends/news?sort=important&limit=10&tags=a,b (tags sorted, comma-joined, escaped; agri-saas #3473; an older server ignores sort and returns newest)",
+        "GET /api/t/{tenantSlug}/trends/news/tags (catalogue, cached 24h by server)",
+        "GET /api/me/news-preferences -> {tags: [String] | null} (null = never chose)",
+        "PUT /api/me/news-preferences {tags: [String]}",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "NewsStripRules: count 10, speed 26 pt/s (owner 2026-12-04; 38 was too fast), separator ' * ', headlines newest first with ties in feed order.",
+        "Rotation ONLY when not Reduce Motion, not VoiceOver, not Switch Control (owner, 2026-12-03); the UI-test seam also stops it.",
+        "Still mode: the newest headline as a link button plus «Следваща новина» (chevron, 44pt) which posts an announcement under VoiceOver; the index resets to 0 when rotation stops or the first headline changes.",
+        "The tape is one accessibility element with one custom action per headline; a headline link's label is news label + title + source + dayMonth, link trait, hint «Отваря статията в браузър».",
+        "Hold a finger to stop, drag either way with wrap-around, tap opens the headline under the finger on any turn; copies laid out 2..8 times so the strip is always filled.",
+        "Height is pinned to max(44, line + 12): without it, inside the safe-area inset the tape took the whole screen. Headline lineLimit 1, or 4 at accessibility text sizes.",
+        "Layout-loop regression #729: the tape must not re-render in a loop (DEBUG render counter tested).",
+        "Dismissing the topics sheet reloads the feed; the tags are sent sorted so the server's cache key is stable.",
+        "News is gated by the news surface; MECHANISATOR gets 403 on trends/news."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Dashboard/NewsStrip.swift",
+        "/home/user/agrent-ios/Agrent/Dashboard/TapeScrollView.swift",
+        "/home/user/agrent-ios/Agrent/Trends/NewsModels.swift",
+        "/home/user/agrent-ios/Agrent/Trends/NewsStore.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/TapeScrollViewTests.swift (5: one turn in order, tap finds headline on any turn, rolls right-to-left and stops under a finger, drag wraps, speed)",
+        "/home/user/agrent-ios/Tests/NewsTapeLayoutTests.swift (2: layout loop #729)",
+        "/home/user/agrent-ios/Tests/NachaloBlocksTests.swift (strip turns only without Reduce Motion/VoiceOver, wired to settings, glyph opens topics, starts on newest)",
+        "/home/user/agrent-ios/Tests/NewsStoreTests.swift (6)",
+        "/home/user/agrent-ios/Tests/NewsTopicsTests.swift (7)"
+      ],
+      "iosPlatformApis": [
+        "UIScrollView via UIViewRepresentable (sizeThatFits)",
+        "CADisplayLink at 15-30 fps",
+        "UILongPressGestureRecognizer (minimumPressDuration 0) + UITapGestureRecognizer",
+        "UIAccessibility.isReduceMotionEnabled / isVoiceOverRunning / isSwitchControlRunning and their notifications",
+        "UIAccessibility.post(.announcement)",
+        "In-app browser (SFSafariViewController)"
+      ],
+      "androidApproach": "A Compose custom Layout that measures one run of headlines and draws N copies, scrolled by a frame loop (withFrameNanos in a LaunchedEffect) at 26 dp/s, paused while a pointer is down (pointerInput with awaitEachGesture), with drag via a manual offset plus wrap modulo run width and fling via a DecayAnimation that also wraps. Tap maps x + offset back to a headline. Height fixed at max(48dp, line + 12dp) with Modifier.heightIn. Motion off when ANIMATOR_DURATION_SCALE is 0 (Settings.Global) or the system 'remove animations' setting, when TalkBack (AccessibilityManager.isTouchExplorationEnabled) or Switch Access (enabled accessibility service list) is running; observe both with listeners. Still mode with «Следваща новина» and AccessibilityManager announcement (or a polite live region). Articles open in Custom Tabs. Topics sheet as ModalBottomSheet.",
+      "size": "L",
+      "dependsOn": [
+        "Feature: Начало dashboard shell",
+        "Trends/News area: NewsPreferencesView topics sheet and NewsStore",
+        "Custom Tabs browser helper",
+        "Accessibility state observer (TalkBack / Switch Access / remove-animations)"
+      ],
+      "roleOrFlagGating": "Needs the news surface permitted (MECHANISATOR 403). No feature flag."
+    },
+    {
+      "name": "Weather and rainfall cards on Начало, with the coarse place",
+      "purpose": "Now/48h/10-day weather and 30-day measured plus 7-day forecast rainfall for where the person is (rounded to about 5 km) or the centre of the farm's blocks.",
+      "screens": [
+        "«Времето» card: 44pt temperature + condition symbol + wind, temperature curve (110pt), horizontal day strip (60pt per day), attribution",
+        "«Валежи» card: 30-day total plus daily bars, forecast bars faded"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/locations?kind=FIELD (only to compute the farm-centre fallback from boundsJson)",
+        "Third party (Apple WeatherKit, no HTTP route): current + hourly(48h) + daily + alerts + attribution for the rounded coordinate",
+        "GET https://api.open-meteo.com/v1/forecast?latitude=..&longitude=..&daily=precipitation_sum&past_days=30&forecast_days=8&timezone=Europe/Sofia (stamped with client headers, no URL cache, no cookies)"
+      ],
+      "rules": [
+        "WeatherPlace: the phone's position is rounded to a 0.05 degree grid and written with at most 2 decimals (Apple's coarse-location line is 3+ decimals); accepted only if horizontal accuracy <= 3000 m; otherwise the mean of the blocks' boundsJson centres. Place line «Около вас» or «В стопанството».",
+        "WeatherPlace is the ONE file allowed to let a position leave the phone (PrivacyManifestTests); location updates start on appear, stop on disappear; position changes call placeMayHaveChanged.",
+        "No place at all: both blocks fail with «Няма място, за което да се покаже времето» style DashboardWords.noPlace.",
+        "Weather and rainfall are fetched in parallel; errors go through UserMessage; weather is not cached in ResponseCache.",
+        "Rainfall: today counts as measured; a null day is dropped, never drawn as 0; forecast bars at 0.35 opacity; total sums only measured days; X axis every 7 days via BgDate.dayMonthShort; source line «Open-Meteo».",
+        "Temperature curve: frost RuleMark drawn first and only when near zero (frost margin 2 degrees); never «-0°»; a real minus sign; X axis every 12 h via BgDate.hourMark; chart scrub reads weekdayHour.",
+        "The day strip opens nothing (#733); the card as a whole opens the weather sheet when there is a place.",
+        "WeatherKit attribution (Apple Weather mark + «Източници на данните» link) is required wherever WeatherKit data is shown.",
+        "Words via WeatherWords/DashboardWords: «12°», «4 м/с», millimetres, bg number formatting without grouping."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Dashboard/DashboardGlance.swift",
+        "/home/user/agrent-ios/Agrent/Dashboard/WeatherPlace.swift",
+        "/home/user/agrent-ios/Agrent/Weather/Rainfall.swift",
+        "/home/user/agrent-ios/Agrent/Weather/TemperatureChart.swift",
+        "/home/user/agrent-ios/Agrent/Weather/WeatherSource.swift",
+        "/home/user/agrent-ios/Agrent/Weather/WeatherAttribution.swift",
+        "/home/user/agrent-ios/Agrent/Weather/WeatherReport.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/TabloRevampTests.swift (6: rainfall split measured/forecast, request asks 30 back and 7 ahead, position rounded, never three decimals, farm-centre fallback, words)",
+        "/home/user/agrent-ios/Tests/WeatherTests.swift (12: frost line only near zero, chart said in one sentence, Начало shows the curve, nothing under the curve opens a page, units mapped)",
+        "/home/user/agrent-ios/Tests/PrivacyManifestTests.swift (5)",
+        "/home/user/agrent-ios/Tests/DeviceLocationTests.swift (4)"
+      ],
+      "iosPlatformApis": [
+        "WeatherKit (WeatherService) and its attribution API",
+        "CoreLocation (when-in-use, coarse rounding in app)",
+        "Swift Charts (LineMark, BarMark, RuleMark, AxisMarks)",
+        "SF Symbols multicolor weather glyphs"
+      ],
+      "androidApproach": "No WeatherKit on Android: the current/hourly/daily part must come from a different provider (see open question), most simply Open-Meteo forecast (current, hourly temperature_2m/wind_speed_10m/wind_direction_10m/wind_gusts_10m/pressure_msl/relative_humidity_2m/weather_code, daily max/min/weather_code) or a server proxy. Map WMO weather_code to a local icon set (Material Symbols or vendored vectors) with Bulgarian condition words. Location via FusedLocationProviderClient with ACCESS_COARSE_LOCATION only (Android's own coarse fix is ~2 km; still round to 0.05 degrees and 2 decimals in a single WeatherPlace.kt, guarded by a unit test). Charts with Vico (compose) or a small in-house Canvas chart library shared across the app, axis labels via BgDate. Requests via the shared third-party OkHttp client without cache or cookie jar, stamped with client headers.",
+      "size": "L",
+      "dependsOn": [
+        "Feature: Начало dashboard shell",
+        "Shared chart platform with chart scrub",
+        "BgDate/Num/WeatherWords formatting",
+        "Locations list API",
+        "Decision: Android weather provider",
+        "Third-party HTTP client (no cache, no cookies, client headers)"
+      ],
+      "roleOrFlagGating": "Part of «Начало» (not for MECHANISATOR). No flag. Needs a location permission prompt; works without it via farm centre."
+    },
+    {
+      "name": "Crop price tiles («Цени на моите култури»)",
+      "purpose": "Up to four tiles for the farm's largest crops with the latest price and a three-month sparkline; a tap opens «Тенденции» on that crop.",
+      "screens": [
+        "Two-column tile grid on «Начало»"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/parcels/by-crop (areaHaTotal per crop)",
+        "GET /api/t/{tenantSlug}/trends/prices?commodity={chartableCommodity}&range=3m (cache-first, one per tile)",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "Crops ranked by areaHaTotal, mapped through CommodityName.slug(freeText:) to a chartable commodity; up to 4 tiles; wheat by default when nothing maps.",
+        "Tile shows the CommodityName canonical name (CI guard: any file using .commodity must also use CommodityName), the lead series' headline price and a 44pt sparkline with hidden axes and includesZero false.",
+        "Lead series selection (shared with Тенденции): Bulgarian series preferred, freshest then longest, an outlier in another currency does not win, the platform's typed price leads its group, stable tie, never nothing.",
+        "Failed tile shows «—», loading shows a spinner; the tile opens «Тенденции» via TrendsFocus only when trends is permitted (button trait + hint «Отваря Тенденции»).",
+        "UserDefaults key dashboard.priceCommodity (renamed to avoid the commodity CI guard)."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Dashboard/DashboardGlance.swift",
+        "/home/user/agrent-ios/Agrent/Dashboard/DashboardStore.swift",
+        "/home/user/agrent-ios/Agrent/API/ParcelsByCropAPI.swift",
+        "/home/user/agrent-ios/Agrent/Trends/NewsModels.swift (TrendsAPI.pricesPath)"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/DashboardScreenTests.swift (lead-series choice cases)",
+        "/home/user/agrent-ios/Tests/TrendsTests.swift (52, price model)",
+        "/home/user/agrent-ios/Tests/CommodityNameTests.swift"
+      ],
+      "iosPlatformApis": [
+        "Swift Charts sparkline",
+        "LazyVGrid"
+      ],
+      "androidApproach": "LazyVerticalGrid(2) inside the dashboard item (or a fixed two-column Row layout to avoid nested lazy lists); sparkline as a tiny Canvas path; reuse the Trends area's series-lead logic as a shared pure-Kotlin function with the same unit tests; navigation to Trends with a focus argument.",
+      "size": "M",
+      "dependsOn": [
+        "Trends area: price models and lead-series selection",
+        "CommodityName",
+        "Feature: Начало dashboard shell"
+      ],
+      "roleOrFlagGating": "Trends surface must be permitted for the tap; MECHANISATOR has no «Начало». No flag."
+    },
+    {
+      "name": "Campaign costs block («Разходи»)",
+      "purpose": "The current campaign's recorded costs in EUR, per decare of sown land, with a monthly chart and totals by cost type.",
+      "screens": [
+        "«Разходи» card on «Начало» (opens «Калкулатор»)"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/grain/costs/summary (CostsStore.loadSummary)",
+        "GET /api/t/{tenantSlug}/grain/calculator (CalculatorStore, for the sown area in decares)",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "Campaign runs 1 October to 30 September (FarmRecordAPI.Campaign); turns on 1 October; label «YYYY–YYYY».",
+        "CostSummary.within(campaign) re-sums the months to the cent; type totals summed from the campaign's months.",
+        "EUR only (owner, 2026-11-06): other currencies are named («Без разходите в BGN.»), never added.",
+        "perDca = euro / areaDca; no sown land -> «Няма засети площи, затова няма сума на дка.»; nothing recorded -> «Няма разходи за кампания YYYY–YYYY.»",
+        "The graph spans the whole campaign; AdaptiveRow layout that stacks at accessibility text sizes.",
+        "Shown only to people the calculator surface is offered to, and only with the GRAIN module."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Dashboard/NachaloCards.swift",
+        "/home/user/agrent-ios/Agrent/Dashboard/CampaignCosts.swift",
+        "/home/user/agrent-ios/Agrent/API/CostSummary.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/NachaloBlocksTests.swift (campaign turns on 1 Oct, cut to the cent, types summed, no land, empty campaign, graph spans campaign, costs only for calculator surface, farm without GRAIN told)"
+      ],
+      "iosPlatformApis": [
+        "Swift Charts (CostMonthsChart, CostTypeTotalsChart)"
+      ],
+      "androidApproach": "Pure-Kotlin CampaignCosts calculator (campaign window, within(), per-decare, excluded currencies) with JVM unit tests ported one-to-one; the two charts reuse the Calculator/Costs area's chart components; amounts in integer cents with BigDecimal only at display, formatted via the shared Money formatter (bg, EUR).",
+      "size": "M",
+      "dependsOn": [
+        "Calculator/Costs area: CostsStore, CalculatorStore, CostMonthsChart, CostTypeTotalsChart",
+        "Feature: Начало dashboard shell"
+      ],
+      "roleOrFlagGating": "Calculator surface permitted AND GRAIN module enabled; otherwise «Не е включено за това стопанство.» No flag."
+    },
+    {
+      "name": "МЗХ documents: Начало block, «МЗХ» page and AI key points («Обобщи»)",
+      "purpose": "The newest document published by the Ministry of Agriculture on «Начало», a searchable topic-filtered archive page, and an on-demand AI summary of a document's key points.",
+      "screens": [
+        "«Ново от МЗХ» block (one document)",
+        "«МЗХ» page sheet: search field, topic chips «Всички» + server topics, list",
+        "Inline «Обобщи» panel per document: «Обобщение от ИИ — проверете в документа», «Скрий», «Опитай пак»",
+        "Document in the in-app browser (https only)"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/mzh/documents?limit=1 (Начало)",
+        "GET /api/t/{tenantSlug}/mzh/documents?limit=100&archive=1 (page)",
+        "POST /api/t/{tenantSlug}/mzh/documents/{id}/key-points (empty body; long timeout for AI, ~17s measured; id escaped once as a path segment) -> {state: ok|unreadable|unavailable, points: [String]}",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "Document fields: id, series, seriesLabel, title?, url (https-checked), firstSeenAt, summary (retired, always null, never shown), keyPoints?, topics[], baseline.",
+        "Baseline documents hide their day; heading falls back when title is absent; blank or malformed entries are dropped, never fatal.",
+        "Only an https link opens.",
+        "Key points: closed -> loading -> shown | failed; a cached read or document.keyPoints is used before asking; 'ok' with no points is treated as unavailable; distinct sentences for unreadable vs unavailable.",
+        "Search is local, Cyrillic case-folded; topic chips are single-select with the selected trait, 44pt, and hidden when the server sends no topics.",
+        "Empty: «Няма нови документи от МЗХ.»; no match: «Няма документи за това търсене.»; ErrorState with retry.",
+        "An out-of-range limit is 400 INVALID_LIMIT; MECHANISATOR gets operator_scope."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Dashboard/MzhDocuments.swift",
+        "/home/user/agrent-ios/Agrent/Dashboard/MzhDocumentsView.swift",
+        "/home/user/agrent-ios/Agrent/Dashboard/NachaloCards.swift (MzhDocumentRow)"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/NachaloBlocksTests.swift (document with/without key points and title, blank left out, https only, routes ask for 1 and 100, topics decode, baseline flag, page narrows by topic and words, key-points answer, button states, path escapes id, plain Bulgarian words)"
+      ],
+      "iosPlatformApis": [
+        "In-app browser (SFSafariViewController)",
+        "APIClient.postAllowedToThink (longer timeout)"
+      ],
+      "androidApproach": "MzhRepository with the three calls; the key-points POST uses a per-call OkHttp timeout of ~30s (the shared 'thinking' client). Page as a Scaffold with SearchBar/TextField + FilterChip row (single select, semantics selected) + LazyColumn; Cyrillic case-fold via lowercase(Locale('bg')). Custom Tabs for documents with an https check.",
+      "size": "M",
+      "dependsOn": [
+        "Feature: Начало dashboard shell",
+        "Custom Tabs helper",
+        "API client timeout variant for AI routes"
+      ],
+      "roleOrFlagGating": "Not for MECHANISATOR. No flag."
+    },
+    {
+      "name": "«В страната» national campaign progress",
+      "purpose": "The Ministry's bulletin on how far the country's harvest and sowing have progressed, as two sentences, opening the bulletin itself.",
+      "screens": [
+        "«В страната» block on «Начало»"
+      ],
+      "endpoints": [
+        "GET /api/agro-progress (not tenant-scoped) -> {progress: null | {asOf, harvest:[{asOf,lastYear,rows:[{label,harvestedPct}]}], sowing:[{rows:[{label,sownHa,lastYearHa?,changePct?}]}], sourceUrl?}}",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "Owner-approved words (2026-11-17): title «В страната», «Източник: МЗХ», «към 5 ноември», «Ожънати: слънчоглед 99%, …», «Засети: пшеница 767 199 ха (+16,6% спрямо 2025)».",
+        "Grouping in Bulgarian locale (space-separated thousands), decimal comma, real minus sign in the change.",
+        "Hidden when progress is null or empty.",
+        "Tap opens the bulletin's sourceUrl in the browser (owner, 2026-12-06, #733), https only; not «Тенденции»."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Dashboard/CampaignProgress.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/CampaignProgressTests.swift (8)",
+        "/home/user/agrent-ios/Tests/NachaloBlocksTests.swift (testTheCampaignOpensItsBulletin)"
+      ],
+      "iosPlatformApis": [
+        "In-app browser"
+      ],
+      "androidApproach": "Small pure-Kotlin CampaignWords formatter with unit tests for grouping, decimal comma and minus sign; card composable; Custom Tabs on tap.",
+      "size": "S",
+      "dependsOn": [
+        "Feature: Начало dashboard shell",
+        "Bulgarian number formatting (Num/WeatherWords equivalents)"
+      ],
+      "roleOrFlagGating": "Part of «Начало». Route is person-level (no tenant), no flag."
+    },
+    {
+      "name": "Satellite field briefing block («Сателитно обобщение»)",
+      "purpose": "Today's AI-written summary of the farm's fields from satellite imagery, with prioritised actions; opens «Риск».",
+      "screens": [
+        "«Сателитно обобщение» block on «Начало»"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/reports/field-briefing -> {aiConfigured, satelliteConfigured, satelliteAvailable, fieldCount, briefing?: {headline, summary, actions:[{field?, priority, ...}]}, generatedAt, date}",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "Absence is resolved in order and each has its own sentence: no model «Тази инсталация не е настроена да изготвя обобщения.»; no satellite credentials «Няма достъп до сателитните данни.»; imagery unavailable «Сателитните снимки не се получиха. Опитайте по-късно.»; otherwise «Няма обобщение за днес.»",
+        "Actions sorted by priority (high, medium, low, unknown last); labels «Спешно/Средно/Ниско»; an unknown priority hides the chip rather than shouting.",
+        "An action with no field means the whole farm; the two spellings of whole-farm share one identity.",
+        "Sits under /reports, a separate operator-lockdown prefix from /dashboard."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Dashboard/DashboardView.swift (briefingSection)",
+        "/home/user/agrent-ios/Agrent/Dashboard/TrendModels.swift",
+        "/home/user/agrent-ios/Agrent/API/DashboardAPI.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/DashboardTests.swift (three flags three absences, absence order, present briefing, action with no field, unknown priority lenient, whole-farm identity)"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI List rows"
+      ],
+      "androidApproach": "Model with a sealed Absence type resolved by a pure function (unit-tested in the same order); lenient enum decoding for priority with an Unknown case (kotlinx.serialization custom serializer); rows open the Farm Risk screen.",
+      "size": "S",
+      "dependsOn": [
+        "Feature: Начало dashboard shell",
+        "Feature: Риск по парцели list (navigation target)",
+        "Lenient enum serializer"
+      ],
+      "roleOrFlagGating": "Part of «Начало»; not for MECHANISATOR. No flag."
+    },
+    {
+      "name": "Farm activity blocks: recent journal, my tasks, task trend, low stock, achievements",
+      "purpose": "Compact views of the farm's own records on «Начало»: last journal entries, the person's tasks, a 14-day created vs completed chart, low-stock items and earned milestones.",
+      "screens": [
+        "«Последни записи», «Моите задачи», «Създадени и завършени задачи», «Ниски наличности», «Постижения» blocks"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/dashboard/ag -> {enabledModules, recentJournal[{id,type,title,occurredAt}], myTasks[...], lowStock[{quantityOnHand (decimal string), unitSymbol}], achievements | null}",
+        "GET /api/t/{tenantSlug}/dashboard/task-trend?days=14 -> {trend:[{date,created,completed}]} (days clamped >= 1; pass it explicitly: this route defaults to 14 while /dashboard/trends defaults to 90)",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "Journal type and task status are assumed vocabularies decoded leniently; an unknown value hides the label instead of failing the payload (field-operation statuses PENDING/DONE/SKIPPED may decode as unknown).",
+        "lowStock quantity decoded as a wire decimal (never through Double), scale taken from the value, monospaced; a blank unit leaves no trailing separator.",
+        "achievements may be null without failing the dashboard; milestone keys framework-100, evidence-all-current, audit-pack-complete, first-practice-mapped, first-field-mapped, spray-job-complete, first-harvest, season-closed with Bulgarian labels; an unknown key shows its raw key and identity uses the raw key (two unknowns must stay two rows); unearned milestones carry no date; streak current/best.",
+        "Task trend: two lines «създадени» (accent, circle) and «завършени» (accentDeep, dashed 5/3, square) because the two colours are only 1.47:1 apart; X axis labels via BgDate.dayMonth (an unlocalised axis printed English 'Sep 14' on an en_BG device); Y includes zero; scrub totals both series; tap opens «Задачи».",
+        "Journal rows open «Дневник»; tasks open the task by id; module-gated rows show «Не е включено за това стопанство.» only once the module is known absent."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Dashboard/DashboardView.swift",
+        "/home/user/agrent-ios/Agrent/Dashboard/DashboardModels.swift",
+        "/home/user/agrent-ios/Agrent/Dashboard/TrendModels.swift",
+        "/home/user/agrent-ios/Agrent/API/DashboardAPI.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/DashboardTests.swift (null achievements, gated module absent, whole dashboard decodes, stock keeps digits, wider than Double, blank unit, unknown journal kind/status, milestones, task trend envelope, out-of-range window clamped, paths match spec)",
+        "/home/user/agrent-ios/Tests/ChartScrubRatchetTests.swift"
+      ],
+      "iosPlatformApis": [
+        "Swift Charts (LineMark with symbols and dashed stroke)",
+        "chartScrub custom modifier"
+      ],
+      "androidApproach": "Single DashboardAg model with lenient enums and a WireDecimal serializer (BigDecimal from string); trend chart via the shared chart component with point markers and dash path effect as the second channel; scrub through a shared long-press reader with TalkBack custom value descriptions.",
+      "size": "M",
+      "dependsOn": [
+        "Feature: Начало dashboard shell",
+        "Journal and Tasks areas (navigation targets, LogEntryType, WorkItemStatus)",
+        "Shared chart platform",
+        "WireDecimal"
+      ],
+      "roleOrFlagGating": "Journal needs JOURNAL module, low stock needs INVENTORY; all of «Начало» hidden for MECHANISATOR. No flag."
+    },
+    {
+      "name": "«Риск по парцели» farm risk list",
+      "purpose": "Every parcel of the selected block with its latest satellite vegetation (NDVI) and moisture (NDMI) reading and risk level, sorted worst first, opening each parcel's history; entry point to the insurance enquiry.",
+      "screens": [
+        "«Риск» screen (AppSurface /farm-risk, from the app menu or the briefing block)",
+        "Segmented block picker in the top inset (only when more than one block)",
+        "Toolbar «Застраховай» (opens the insurance form)"
+      ],
+      "endpoints": [
+        "GET /api/auth/me (role, for mayAsk)",
+        "GET /api/t/{tenantSlug}/locations?kind=FIELD",
+        "GET /api/t/{tenantSlug}/locations/{locationId}/parcels",
+        "GET /api/t/{tenantSlug}/agro/parcels/{parcelId}/analysis (one per parcel, SEQUENTIAL; ETagged but no If-None-Match sent)",
+        "GET /api/t/{tenantSlug}/insurance/leads -> {parcelIds} (parcels already asked about)",
+        "GET /api/t/{tenantSlug}/insurance/products?locale=bg",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "ParcelRisk is flat: parcelId, name, areaHa?, cropType?, configured, ndvi?, ndmi?, vegetation/moisture/overall RiskLevel, acquiredDate (day), generatedAt (instant), withinField?, weakest?.",
+        "RiskLevel good/watch/stress/unknown/notAssessed with labels «Добро/За наблюдение/Стрес/Няма отчет/Няма култура за оценка» and fixed colour pairs (1F6B3A/E4F1E8, 8A5B00/FBF0DC, 8E2A22/F7E4E1; neutral chips for the absences); notAssessed is moisture only when NDVI < 0.2 (agri-saas #2866). Unknown wire value decodes leniently.",
+        "Readings are fetched SEQUENTIALLY and each row is published as it lands; rows are sorted (severity, name, id) only at the end, not while arriving; a generation counter cancels a stale loop when the block changes.",
+        "Each reading carries its own freshness: a cached (stale) reading shows only the absolute date, never «днес»; label «Последна ясна снимка на парцела:» (#565); «днес» on day 0, otherwise date + «преди N дни», marked stale past the satellite-pass staleness window; no date -> «Датата на заснемане е неизвестна.»",
+        "Absence sentences: «Сателитният анализ не е настроен за това стопанство.» / «Няма ясно заснемане на този парцел в последните дни.»",
+        "If the block list fails or is empty with nothing selected, map it onto the parcels state so the screen is not stuck on a spinner; retry reloads parcels AND readings.",
+        "Row: reading button pushes the parcel history (one spoken label, hint «Отваря историята на парцела»), «История» button (44pt, «История на парцел X»), ask status «Изпраща се…» / «Заявено запитване».",
+        "«Застраховай» is hidden for MECHANISATOR (mayAsk = not operator, fails OPEN while /me is unknown) and when there are no parcels. /insurance is outside the operator allowlist; readings under /agro and /locations are allowed.",
+        "Bottom-sheet routes must push inside the routed stack (bug #386)."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/FarmRisk/FarmRiskView.swift",
+        "/home/user/agrent-ios/Agrent/FarmRisk/FarmRiskStore.swift",
+        "/home/user/agrent-ios/Agrent/FarmRisk/FarmRiskModels.swift",
+        "/home/user/agrent-ios/Agrent/FarmRisk/RiskLevel.swift",
+        "/home/user/agrent-ios/Agrent/FarmRisk/ParcelRiskReadings.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/FarmRiskTests.swift (45)",
+        "/home/user/agrent-ios/Tests/VegetationIndexTests.swift (21)"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI NavigationStack routing (RoutedStack, pushRoute environment)",
+        "Segmented Picker"
+      ],
+      "androidApproach": "FarmRiskViewModel with a Job per block selection (cancel on change replaces the generation counter, but keep an explicit generation check before publishing because cancellation is cooperative); readings via a sequential for-loop that emits each row into a SnapshotStateList/StateFlow and sorts once at the end. SingleChoiceSegmentedButtonRow for blocks. Freshness per row from the cache layer. Navigation via the shared route stack.",
+      "size": "L",
+      "dependsOn": [
+        "Locations area (blocks and parcels APIs)",
+        "ResponseCache with per-item freshness",
+        "CurrentUser role",
+        "Feature: parcel risk card (parcel history)",
+        "Feature: insurance enquiry"
+      ],
+      "roleOrFlagGating": "Reachable by every role including MECHANISATOR (agro + locations allowlisted); «Застраховай» hidden for MECHANISATOR. Needs the farmRisk surface permitted. No flag."
+    },
+    {
+      "name": "Parcel risk card: readings, explanation, within-field spread, rain since the image",
+      "purpose": "Inside a parcel's history: what the latest satellite reading says now, what it means in plain Bulgarian, how uneven the field is and where the weakest zone is, and whether it has rained since the image.",
+      "screens": [
+        "Parcel history «Риск» section with parts «Сега», «Какво означава», «В полето», «Във времето»",
+        "«Прагове за вредители: X» row opening the thresholds sheet",
+        "Assistant buttons opening RiskAnalysisSheet (when assistant.enabled)"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/agro/parcels/{parcelId}/analysis (cache-first)",
+        "GET https://api.open-meteo.com/v1/forecast?latitude=..&longitude=..&hourly=precipitation&past_days<=92&forecast_days=1&timezone=GMT (rain since; parcel centre)",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "Rows «Зеленина»/«Влага» with chip and «NDVI 0,62 ср.»; the 72pt label column stacks at accessibility sizes; spoken text spells «средно».",
+        "Acquisition line in warning colour when stale, primary otherwise, never secondary.",
+        "RiskExplanation: one sentence per (vegetation, moisture) pair; moisture note «Влагата (NDMI) е водата в растенията, не в почвата.»; bare-ground caveat; stale caveat «Снимката е отпреди повече от N дни…».",
+        "Within field: draggedDown 0.05, uneven 0.3, quietCoverage 0.9; sentences say «от видимата част»; coverage is «няма ясен изглед», never «облаци»; weakest zone NW..SE named in Bulgarian; percent uses NBSP and «под 1 %».",
+        "Rain since: hourly precipitation summed from the day AFTER acquisition to now; shown only if >= 1 mm: «След X е валяло N мм, а снимката е отпреди това.»; fails silently; asked once per (day, lat, lon).",
+        "Stores are created only when the parcel has a farm record context (recordIn != nil)."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/FarmRisk/ParcelRiskStore.swift",
+        "/home/user/agrent-ios/Agrent/FarmRisk/ParcelRiskReadings.swift",
+        "/home/user/agrent-ios/Agrent/FarmRisk/RiskExplanation.swift",
+        "/home/user/agrent-ios/Agrent/FarmRisk/RiskWithinField.swift",
+        "/home/user/agrent-ios/Agrent/Weather/RainSince.swift",
+        "/home/user/agrent-ios/Agrent/Locations/ParcelHistoryView.swift",
+        "/home/user/agrent-ios/Agrent/Assistant/RiskAnalysisSheet.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/RiskExplanationTests.swift (5)",
+        "/home/user/agrent-ios/Tests/RiskWithinFieldTests.swift (9)",
+        "/home/user/agrent-ios/Tests/RainSinceTests.swift (8)",
+        "/home/user/agrent-ios/Tests/RiskAnalysisTests.swift (2)",
+        "/home/user/agrent-ios/Tests/ParcelHistoryViewTests.swift",
+        "/home/user/agrent-ios/Tests/FarmRiskTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI dynamic type layout switching",
+        "URLSession third-party session"
+      ],
+      "androidApproach": "Port RiskExplanation, RiskWithinField and RainSince sentence builders as pure Kotlin objects with their XCTest cases translated to JUnit table tests (strings byte-identical including NBSP). Card composables inside the Locations area's parcel history screen; layout switches on LocalDensity.fontScale >= 1.3 (accessibility sizes).",
+      "size": "M",
+      "dependsOn": [
+        "Locations area: parcel history screen",
+        "Feature: «Риск по парцели» models",
+        "Feature: pest thresholds sheet",
+        "Assistant area: RiskAnalysisSheet",
+        "Third-party HTTP client"
+      ],
+      "roleOrFlagGating": "All roles (agro allowlisted). Assistant buttons need flag assistant.enabled."
+    },
+    {
+      "name": "Risk trend over time («Във времето»)",
+      "purpose": "A chart of the parcel's NDVI/NDMI over 14, 30 or 60 days, with cloud as a gap, optionally against daily rain or temperature at the parcel.",
+      "screens": [
+        "«Във времето» part of the parcel risk card: menu «Показател» (indices, ndvi, ndmi, rain, temperature), segmented «Период»"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/agro/parcels/{parcelId}/analysis/history?days=14|30|60 -> {configured, truncated, days, passes:[{date, ndvi?, ndmi?, vegetation, moisture, source?}]} (server clamps 7..120; read back days)",
+        "GET https://api.open-meteo.com/v1/forecast?latitude..&longitude..&daily=precipitation_sum,temperature_2m_max,temperature_2m_min&past_days=N&forecast_days=1&timezone=Europe/Sofia (finished days only)",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "An answer for a period no longer selected is dropped.",
+        "Index chart: one LineMark series per run of clear passes so cloud is a BREAK, never 0; point size 18; Y domain fixed min(0, floor)..1; X domain is the whole period ending today.",
+        "Axis labels go through BgDate.dayMonthShort inline so the CI guard sees them.",
+        "Change sentence: «За 14 дни зеленината спадна от 0,72 до 0,51 (−29 %)»; percentage only when |first| >= 0.1; within 0.01 says «остана около»; index always 2 decimals.",
+        "Rain bars in л/м²; temperature high/low with a 0 degree rule; real minus; weather metrics appear only when a place and weather are available.",
+        "truncated -> «Не всички снимки от периода бяха прочетени…»; attribution «Данни: Open-Meteo, за средата на парцела.»",
+        "Selected metric persisted (riskTrend.metric)."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/FarmRisk/RiskTrend.swift",
+        "/home/user/agrent-ios/Agrent/FarmRisk/RiskTrendView.swift",
+        "/home/user/agrent-ios/Agrent/Weather/DailyWeather.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/RiskTrendTests.swift (13)",
+        "/home/user/agrent-ios/Tests/DailyWeatherTests.swift (6)"
+      ],
+      "iosPlatformApis": [
+        "Swift Charts (multiple LineMark series, PointMark, BarMark, RuleMark, explicit domains)",
+        "@AppStorage",
+        "chartScrub"
+      ],
+      "androidApproach": "Shared chart component must support per-segment series (a list of polylines) and explicit axis domains; if Vico cannot express gaps cleanly, draw on Canvas. Metric persisted in per-user DataStore (cleared at sign-out). Pure-Kotlin RiskTrendWords with ported tests.",
+      "size": "M",
+      "dependsOn": [
+        "Feature: parcel risk card",
+        "Shared chart platform supporting gaps and fixed domains",
+        "Third-party HTTP client"
+      ],
+      "roleOrFlagGating": "All roles. No flag."
+    },
+    {
+      "name": "Insurance enquiry («Застраховай»): catalogue, premium preview, lead",
+      "purpose": "Ask Agrent, as a registered insurance agent, for crop insurance on a parcel, optionally previewing the premium from the server's tariff; the server's price always wins.",
+      "screens": [
+        "«Запитване» form sheet: parcel picker (already-asked parcels marked, not filtered), area in дка (prefilled), toggle «Изчисли премия», coverage picker «Култури»/«Рискове», sum insured, «Вноски» 1-4, footer about the partner, «Отказ»/«Изпрати»",
+        "Alert «Окончателна сума» (server quote differs)",
+        "Alert «Запитването не беше изпратено»"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/insurance/products?locale=bg -> {engineVersion, currencySymbol, products:[{key, kind crop|peril, commodity?, tariffBp, name, blurb}]} (locale explicit: the server ignores Accept-Language)",
+        "GET /api/t/{tenantSlug}/insurance/leads -> {parcelIds}",
+        "POST /api/t/{tenantSlug}/insurance/leads with Idempotency-Key header; body {parcelId, message (1..2000), locationId, risk {overall<=20 chars, ndvi, ndmi}, quote? {productKey, areaDca, sumInsuredCents, instalments 1..4, areaScope 'custom'}} -> {id, status, quote {premiumCents, instalmentsCents, tariffBp, engineVersion: Int?}}",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "Money is integer cents and rates basis points: premium = floor((sumCents * bp + 5000) / 10000); instalments sum back exactly with leftover cents on the FIRST; checked multiplication, max sum insured 1e11 cents.",
+        "The client may preview but never states a price: arithmetic is written for engine version 1; a catalogue with another engineVersion refuses the preview.",
+        "Server price wins: if it differs, the lead is still sent and «Изчислението на сървъра е X, а не Y. Запитването е изпратено със сумата на сървъра.» is shown.",
+        "Idempotency-Key from a fingerprint (parcelId + productKey/areaDca/sumInsuredCents/instalments/areaScope): kept across retries while inputs are unchanged, cleared on success; never auto-retried; no 409 path.",
+        "engineVersion in the response is an Int (a String type broke decoding AFTER the lead was created, #182).",
+        "Parsing: money — a single separator followed by exactly 3 digits is thousands, more than 2 fraction digits refused; area — ',' and '.' are decimal, space is always grouping; named refusals for '1,2,3,4' and '1 23' (#682).",
+        "An untouched area field sends the recorded hectares exactly; only areaScope 'custom' is sent (crop-at-location not built).",
+        "Send is disabled only on fixable input, NOT when offline; leadMessage is Bulgarian text capped at 2000 chars; euros formatted bg_BG with 2 decimals plus ' EUR'.",
+        "Irreversible and outward-facing: never fire from development, CI or screenshot runs (owner makes the first real send).",
+        "Hidden for MECHANISATOR (/insurance not allowlisted)."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/FarmRisk/InsuranceRequestForm.swift",
+        "/home/user/agrent-ios/Agrent/FarmRisk/InsuranceCatalogue.swift",
+        "/home/user/agrent-ios/Agrent/FarmRisk/InsurancePremium.swift",
+        "/home/user/agrent-ios/Agrent/FarmRisk/FarmRiskStore.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/InsurancePremiumTests.swift (32)",
+        "/home/user/agrent-ios/Tests/FarmRiskTests.swift (lead, fingerprint, correction notice)",
+        "/home/user/agrent-ios/Tests/IdempotentRetryTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Form, Toggle, Picker (PagePicker), TextField with decimal keyboard"
+      ],
+      "androidApproach": "InsurancePremium as pure Kotlin on Long with Math.multiplyExact; port all 32 test cases verbatim (they are the contract). Form as a full-screen dialog/ModalBottomSheet with OutlinedTextField (KeyboardType.Decimal) and parse-on-change refusal text; Idempotency-Key held in the ViewModel keyed by the fingerprint and saved in SavedStateHandle so a process death mid-send does not mint a new key. A fixture/no-send build flag so CI and screenshot runs cannot post.",
+      "size": "L",
+      "dependsOn": [
+        "Feature: «Риск по парцели» list",
+        "Idempotency-Key helper",
+        "Money/area parsers",
+        "CurrentUser role"
+      ],
+      "roleOrFlagGating": "Not offered to MECHANISATOR. No flag."
+    },
+    {
+      "name": "Weather sheet («Времето»)",
+      "purpose": "Full weather for a place: now, alerts, 48-hour temperature/wind/pressure charts with Bulgarian trend words, and ten days.",
+      "screens": [
+        "«Времето» sheet from the Начало weather card (place «Около вас» / «В стопанството»)",
+        "Same sheet from a map point (visible map centre: «Парцел…, Block» or «Block, центъра на картата», owner 2026-11-16)"
+      ],
+      "endpoints": [
+        "Third party (Apple WeatherKit on iOS): current, hourly 48h, daily 10, alerts, attribution — no Agrent route exists for weather",
+        "On Android: provider to be decided (Open-Meteo forecast with current/hourly/daily, or a new server proxy)"
+      ],
+      "rules": [
+        "Order (owner, #713): place line, «Сега», alerts, temperature 48h (first chart), wind 48h (line + dashed gusts), pressure 48h (fitted ±2 hPa), «10 дни», attribution.",
+        "«Сега»: wind m/s and from-direction in 8 Cyrillic compass points (spoken variant separate), gusts, pressure with trend words (cyclone/anticyclone) and the 24h change, warning colour when the fall is <= −6 hPa; temperature and humidity.",
+        "Alerts: Bulgarian title via a Cyrillic-majority check, otherwise «Предупреждение за времето»; severity and source; «Подробности» link.",
+        "Numbers in Bulgarian, pressure not grouped, never «-0°», real minus sign; units converted explicitly (tests feed °F, km/h, radians, inHg).",
+        "Failure: «Времето не може да се зареди в момента.» with retry; pull to refresh; closes when a route is opened.",
+        "Attribution (Apple Weather mark + «Източници на данните») is a legal requirement of WeatherKit; Open-Meteo requires CC BY 4.0 credit «Данни: Open-Meteo.com».",
+        "Privacy docblock on AppleWeatherSource says the location never leaves the phone; that is stale since #671 sends the rounded position."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Weather/WeatherSheet.swift",
+        "/home/user/agrent-ios/Agrent/Weather/WeatherReport.swift",
+        "/home/user/agrent-ios/Agrent/Weather/WeatherSource.swift",
+        "/home/user/agrent-ios/Agrent/Weather/WeatherAttribution.swift",
+        "/home/user/agrent-ios/Agrent/Weather/TemperatureChart.swift",
+        "/home/user/agrent-ios/Agrent/Weather/WeatherPoint.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/WeatherTests.swift (12: compass, numbers, trend words, English alert gets Bulgarian title, frost line, sheet chart order, units, fixture low)",
+        "/home/user/agrent-ios/Tests/WeatherPointTests.swift (2)"
+      ],
+      "iosPlatformApis": [
+        "WeatherKit (WeatherService.weather(for:including:), WeatherAlert, attribution marks)",
+        "Swift Charts",
+        "SF Symbols multicolor"
+      ],
+      "androidApproach": "WeatherRepository interface with an OpenMeteoWeatherSource (or ServerWeatherSource) implementation returning the same Now/Hour/Day/Alert value types; pressure trend computed client-side from hourly pressure_msl (iOS gets pressureTrend from WeatherKit). Open-Meteo has no alerts: either drop the alerts section on Android or source МЕТЕОАЛАРМ via the server (open question). WMO weather codes mapped to icons and Bulgarian words. Sheet as a full-height ModalBottomSheet or a screen.",
+      "size": "L",
+      "dependsOn": [
+        "Decision: Android weather provider and alerts",
+        "Feature: weather/rainfall cards (WeatherPlace)",
+        "Shared chart platform",
+        "Locations map (for the map-point entry)"
+      ],
+      "roleOrFlagGating": "All roles via the map (MECHANISATOR reaches it from the map's weather point); via «Начало» not for MECHANISATOR. No flag."
+    },
+    {
+      "name": "Map weather overlays: wind particles, isobars, clouds",
+      "purpose": "On the parcel map, an animated 48-hour wind field over Bulgaria with pressure isobars and low/high centres and a cloud/rain layer, with a play/scrub timeline.",
+      "screens": [
+        "Wind toggle disc on the map («Вятър на картата», value включен/изключен)",
+        "Line «Вятър сега: 4,2 м/с от ЮЗ» + sky words",
+        "Controls: play/pause (500 ms per hour), hour slider (a11y value names the pressure centres), wind legend, «Данни: Open-Meteo.com (CC BY 4.0)» link"
+      ],
+      "endpoints": [
+        "GET https://api.open-meteo.com/v1/forecast?latitude=<170 lats>&longitude=<170 lons>&hourly=wind_speed_10m,wind_direction_10m,pressure_msl,cloud_cover,precipitation&wind_speed_unit=ms&forecast_hours=48&timezone=GMT (one multi-location request; customer-api.open-meteo.com only with a paid key, which must not live in this public repo)"
+      ],
+      "rules": [
+        "Grid 0.5 degree, lat 40.5..45, lon 21.5..29.5 (170 places), 48 hours; array index r*columns+c; a missing value is forward-filled; a short answer is refused.",
+        "Cached in memory for 30 minutes (170 calls per open against a free limit of 10k/day).",
+        "Wind vectors u/v from the FROM-direction (blows away from where it comes from), bilinear interpolation, current hour.",
+        "Projection uses Web Mercator map points (MKMapPoint); a centre ± span approximation was off by 11-40 pt.",
+        "500 particles, trail 9, sample every 0.05, speed scaled by span, born inside the visible area; drawn as two paths per speed band (tails 0.3 opacity, heads 0.95), optional halo, not hit-testable, hidden from accessibility.",
+        "Bands <4, 4-8, 8-12 (warning), >12 (error) m/s.",
+        "Isobars every 2 hPa by marching squares with segment joining; low «Н» in red and high «В» in accent with hPa; centres found with 8 neighbours and depth 0.5.",
+        "Cloud layer sampled every 14 pt and blurred; light cloud vs dark rain; near-white variant over satellite imagery.",
+        "On failure: «Вятърът не може да се зареди в момента.»"
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Weather/WindField.swift",
+        "/home/user/agrent-ios/Agrent/Weather/WindFieldSource.swift",
+        "/home/user/agrent-ios/Agrent/Weather/WindFlow.swift",
+        "/home/user/agrent-ios/Agrent/Weather/PressureLayer.swift",
+        "/home/user/agrent-ios/Agrent/Weather/CloudLayer.swift",
+        "/home/user/agrent-ios/Agrent/Locations/ParcelMapView.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/WindFieldTests.swift (17: one request for the grid, answer becomes grid, short answer refused, centres said, bands and words, isobar bowl, flat field, wind direction, interpolation, projection follows map, zoomed-out rectangle, streaks born in view, sky mixing)"
+      ],
+      "iosPlatformApis": [
+        "MapKit (MKMapPoint, region callbacks)",
+        "SwiftUI Canvas + TimelineView(.animation)",
+        "Swift actor cache"
+      ],
+      "androidApproach": "Overlay a Compose Canvas above the map composable, driven by withFrameNanos; project lat/lon to screen with the map SDK's projection (MapLibre Projection.toScreenLocation or Google Maps Projection) once per frame for the visible bounds, or compute Web Mercator against the camera. Port WindField/PressureAnalysis/WindVectors/CloudGrid as pure Kotlin with the 17 tests. In-memory cache in a singleton with a 30 min TTL, cleared at sign-out. Disable animation under remove-animations; give the slider a semantics stateDescription naming pressure centres.",
+      "size": "XL",
+      "dependsOn": [
+        "Locations area: map screen and chosen map SDK",
+        "Third-party HTTP client",
+        "Decision: Open-Meteo licence/plan for Android"
+      ],
+      "roleOrFlagGating": "All roles (the map is allowlisted for MECHANISATOR). No flag."
+    },
+    {
+      "name": "«Календари» hub",
+      "purpose": "A small list under the app menu's «Знания» group leading to the agronomic calendar and, when switched on, the lunar calendar.",
+      "screens": [
+        "«Календари» sheet: «Агрономически календар», «Лунен календар» (flagged)"
+      ],
+      "endpoints": [
+        "GET /api/auth/me (resolved feature flags for this caller, incl. lunar.enabled)"
+      ],
+      "rules": [
+        "Reached from the app menu (#633, owner 2026-11-15) for every role.",
+        "«Лунен календар» shown only when lunar.enabled is on.",
+        "AgroCalendarAPI.flag 'agro.calendar' is declared on iOS but never checked: the agronomic calendar is ungated on the phone."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Calendars/CalendarsView.swift",
+        "/home/user/agrent-ios/Agrent/Design/AppMenu.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/FeatureFlagsTests.swift",
+        "/home/user/agrent-ios/Tests/AppRouterTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI NavigationStack in a sheet"
+      ],
+      "androidApproach": "A simple list screen in the menu's navigation graph; the flag read from the shared FeatureFlags store.",
+      "size": "S",
+      "dependsOn": [
+        "App menu (AppMenu equivalent)",
+        "FeatureFlags store"
+      ],
+      "roleOrFlagGating": "Every role. Lunar row behind lunar.enabled."
+    },
+    {
+      "name": "Agronomic calendar: crops, windows, national figures, costs",
+      "purpose": "For the farm's half of the country, when each crop is sown, worked and harvested (early/optimal/late), with seed rates and depths, national yields and support rates, pests, and МЗХ cost norms per decare.",
+      "screens": [
+        "«Агрономически календар»: region segmented picker (Север/Юг), crop groups (field/vegetable/perennial), rows with a «Сега» line in accent",
+        "Crop page: «Сеитба», «Основни работи», «Прибиране», «За страната», «Вредители и болести», «Разходи по МЗХ», notice footer"
+      ],
+      "endpoints": [
+        "GET /api/agro-calendar?region=north|south (region REQUIRED, no server default; person-scoped, not tenant) -> {compiledAt, sources[{title,publisher,url,published}], crops[{key, group, name{bg}, windows[...], costs?{lines[{key, perDaEurCents}], perDaEurCentsTotal}, commodityCanonical?}]}",
+        "GET /api/agro-benchmarks (for «За страната»)",
+        "GET /api/agro-thresholds (for «Вредители и болести»)",
+        "GET /api/t/{tenantSlug}/locations?kind=FIELD (default region from the blocks)",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "Window: id, kind sowing|fieldwork|harvest, band early|optimal|late, region (default 'both'), from/to as MM-DD that may WRAP New Year (perennial pruning), seedRate/depth {min,max,unit}, title, note.",
+        "Citations: cites, or cite + alsoCite; origin published|corrected|added; an unknown origin drops the window; a non-published window needs a non-blank basis («Коригирано от Agrent: …»); a window without a citation is left out; no window is lost reading the API (lenient per entry).",
+        "Region: before the farmer picks, default from the blocks only when every block is in one half; choice persisted (agroCalendar.region, agroCalendar.regionChosen); an answer for a region no longer chosen is dropped; cache-first so it opens offline once seen.",
+        "Words: span «25 септември – 10 октомври»; «Сега: сеитба…» using the farm calendar (Europe/Sofia); unit words like «кълняеми семена на м²»; notice «Сроковете са ориентировъчни…»; costs «по МЗХ (2026), превалутирано», euros per дка via the insurance euro formatter.",
+        "Citations are not drawn on the crop page (owner, 2026-11-16, agri-saas #3141) but must still be decoded and required.",
+        "Platform-farm admins can correct or add windows (admin area, /admin/agro-calendar/overrides) — global effect."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Calendars/AgroCalendarAPI.swift",
+        "/home/user/agrent-ios/Agrent/Calendars/AgroCalendar.swift",
+        "/home/user/agrent-ios/Agrent/Calendars/AgroCalendarView.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/AgroCalendarTests.swift (14: field crops read and cited, wheat by region, wraps the year, uncited left out, plain Bulgarian, no window lost, path names region, blocks pick half only when they agree, costs in euro, corrected/added show basis, no sources, overrides decode)"
+      ],
+      "iosPlatformApis": [
+        "@AppStorage",
+        "Segmented Picker",
+        "Calendar(identifier: .gregorian) in Europe/Sofia"
+      ],
+      "androidApproach": "kotlinx.serialization models with a lenient list serializer that skips undecodable elements; MM-DD window logic as pure Kotlin with java.time MonthDay and explicit year-wrap handling in ZoneId 'Europe/Sofia'; region in DataStore (cleared at sign-out); cache-first via the shared ResponseCache.",
+      "size": "L",
+      "dependsOn": [
+        "Feature: «Календари» hub",
+        "Feature: national benchmarks and support rates",
+        "Feature: pest thresholds",
+        "ResponseCache",
+        "Locations list (default region)"
+      ],
+      "roleOrFlagGating": "Every role (non-tenant route, so no operator_scope). The 'agro.calendar' flag exists but iOS does not check it."
+    },
+    {
+      "name": "National benchmarks and «Подпомагане» support rates",
+      "purpose": "National average yields per crop (kg per decare) and the coupled-support rates per decare in euros, shown on calendar crop pages and on their own «Подпомагане» page.",
+      "screens": [
+        "«За страната» section of a calendar crop page",
+        "«Подпомагане» sheet under «Знания» (every role)"
+      ],
+      "endpoints": [
+        "GET /api/agro-benchmarks (no flag, not tenant-scoped) -> {yields[{commodity, label, harvestYear, kgPerHa}], supportRates[{scheme, label, campaign, currency, note, perDaEurCents, perDaOver30EurCents, commodities, cite}]}",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "Yield per decare = kgPerHa / 10.",
+        "Rates were BGN until 2024 and EUR from 2025: isConverted = currency != 'EUR'; only a leva-converted rate is marked converted; a rate without the server's euro figure is not shown.",
+        "The over-30-hectare rate is said in decares («над 300 дка»).",
+        "Protein crops earn the protein rate in euro; rapeseed found by its canonical slug; the calendar crop carries its commodityCanonical."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Calendars/AgroBenchmarks.swift",
+        "/home/user/agrent-ios/Agrent/Calendars/SupportRatesView.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/AgroBenchmarksTests.swift (9)"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI List"
+      ],
+      "androidApproach": "Pure Kotlin BenchmarkWords and filters with ported tests; a list screen; money via the shared cents formatter.",
+      "size": "S",
+      "dependsOn": [
+        "Feature: agronomic calendar (crop page host)",
+        "Money formatter",
+        "CommodityName"
+      ],
+      "roleOrFlagGating": "Every role. No flag."
+    },
+    {
+      "name": "Pest and disease thresholds",
+      "purpose": "Economic thresholds for pests and diseases of this year's crop on a parcel (and on calendar crop pages), shown for information, never judged against the field.",
+      "screens": [
+        "Row «Прагове за вредители: X» in the parcel risk card",
+        "ThresholdsSheet «Вредители и болести: X» with a DisclosureGroup per entry",
+        "«Вредители и болести» section on a calendar crop page"
+      ],
+      "endpoints": [
+        "GET /api/agro-thresholds (no flag, not tenant-scoped) -> [{id, kind disease|pest, name, latin, crops, levels[{stage, threshold}], note}]",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "An entry with no readable level is left out.",
+        "For a commodity: pests first, then diseases.",
+        "This year's crop comes from the parcel's crop seasons; the year is the FARM's (Europe/Sofia), not the device's; the later sowing wins; a parcel's free-text crop finds its slug via CommodityName.",
+        "Shown, never judged: no «above/below threshold» verdict."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Calendars/AgroThresholds.swift",
+        "/home/user/agrent-ios/Agrent/Calendars/ThresholdViews.swift",
+        "/home/user/agrent-ios/Agrent/Locations/ParcelHistoryView.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/AgroThresholdsTests.swift (7)"
+      ],
+      "iosPlatformApis": [
+        "DisclosureGroup"
+      ],
+      "androidApproach": "Expandable rows (AnimatedVisibility with semantics expand/collapse state); pure Kotlin crop-season selection with ported tests using ZoneId Europe/Sofia.",
+      "size": "S",
+      "dependsOn": [
+        "Locations area: crop seasons for a parcel",
+        "CommodityName",
+        "Feature: parcel risk card"
+      ],
+      "roleOrFlagGating": "Every role. No flag."
+    },
+    {
+      "name": "Soil guide («Почва»)",
+      "purpose": "Seven soil topics (nitrogen rules, slopes and water, manure, soil analysis, erosion and cover, organic matter and rotation, soil life), each Agrent's summary of named official documents and guides.",
+      "screens": [
+        "«Почва» sheet under «Знания»: intro, topic list",
+        "Topic page: summary, points, «Източници» with links, disclaimer",
+        "Assistant answers linking /knowledge/soil open this screen instead"
+      ],
+      "endpoints": [
+        "GET /api/t/{tenantSlug}/knowledge/soil-guide?lang=bg -> {sections[{id, title, summary, points[], sources[{id, title, publisher, year, url}]}]} (cache-first)",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "lang=bg named explicitly because every word in the app is Bulgarian whatever the web setting.",
+        "Only a web address the in-app browser opens becomes a link; an unknown topic and extra fields still decode.",
+        "Source meta «Министерство на земеделието и храните, 2024»; disclaimer about checking the full document before acting on a date, distance or rate.",
+        "Offered to every role in the menu, but the route is tenant-scoped /knowledge, which is NOT in the server's MECHANISATOR allowlist (farm-tasks|field-operations|tasks|locations|agro) — so a MECHANISATOR likely gets 403 operator_scope; verify."
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Knowledge/SoilGuide.swift",
+        "/home/user/agrent-ios/Agrent/Design/AppMenu.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/SoilGuideTests.swift (5)"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI NavigationStack",
+        "In-app browser"
+      ],
+      "androidApproach": "List + detail screens; cache-first; Custom Tabs for sources; route interception so an assistant link to /knowledge/soil opens the native screen.",
+      "size": "S",
+      "dependsOn": [
+        "App menu",
+        "Custom Tabs helper",
+        "Assistant area (link following)",
+        "ResponseCache"
+      ],
+      "roleOrFlagGating": "Every role per the menu; MECHANISATOR access to the tenant route is doubtful (see trap). No flag."
+    },
+    {
+      "name": "Lunar calendar with farm frost/spray warnings",
+      "purpose": "The folk lunar calendar (Moon phase, sidereal sign, root/leaf/flower/fruit day and the tradition's advice for three crop groups), one month at a time, with sowing advice struck through on days a block has a frost or spray warning.",
+      "screens": [
+        "«Лунен календар» month list (previous/next month, tradition notice «По лунния календар», warning notes, a row per day)",
+        "Day page: day type and Moon, warnings, advice per group «Полски култури» / «Зеленчукови» / «Трайни насаждения»"
+      ],
+      "endpoints": [
+        "GET /api/lunar?from=YYYY-MM-DD&to=YYYY-MM-DD (person-scoped, no farm; max 62 days; 404 = flag off) -> {days[{date, phase, phaseName, illumination, sign, element, dayType, transitions[{at, toSign, toDayType}], recommendations{field[], vegetable[], perennial[]}}]}",
+        "GET /api/t/{tenantSlug}/agro/signals?from=YYYY-MM-DD&to=YYYY-MM-DD -> {signals[{locationId, kind, signalDate}], horizon?, frostThresholdC?, truncated?} (only when a farm is open)",
+        "Headers on every Agrent call: Authorization: Bearer <access>, X-Agrent-Client: android/<major>.<minor>, x-agrent-client-version: <contract>"
+      ],
+      "rules": [
+        "Framed as tradition, never agronomic advice, never on ДНЕВНИК (owner): notice «Следва народната традиция. Не е агрономски съвет…».",
+        "The server sends KEYS, the phone holds the words (copied from the web's lunar.* messages); unknown keys are shown as nothing, never a failed page.",
+        "Days are in Europe/Sofia; the month is computed in the farm calendar; the range is one calendar month.",
+        "Split days: «Коренов ден до 14:20, после цветен ден» or «… от 14:20», depending on whether the change is before or after noon.",
+        "Signals: FROST_RISK and SPRAY_WINDOW (its presence IS the warning) counted per day as distinct blocks; DISEASE_RISK ignored (not about sowing); an unknown kind is still a warning of unknown type, never dropped.",
+        "On a warned day, sowing lines (every sow* key and plantTreesVines) stay visible but struck through, spoken with «не се препоръчва заради предупреждението» because screen readers do not read strikethrough.",
+        "Past the forecast horizon nothing is claimed: «Прогноза за слана и пръскане има само до 17 ноември.»; no farm open, failed read, no forecast and truncated each have their own note; a failed signals read leaves warnings unknown, never 'none'; each read REPLACES the warnings.",
+        "Frost rule shown: «Слана: най-ниска температура 2 °C или по-малко.»"
+      ],
+      "iosFiles": [
+        "/home/user/agrent-ios/Agrent/Lunar/LunarAPI.swift",
+        "/home/user/agrent-ios/Agrent/Lunar/LunarWords.swift",
+        "/home/user/agrent-ios/Agrent/Lunar/LunarCalendarView.swift",
+        "/home/user/agrent-ios/Agrent/Lunar/AgroSignals.swift"
+      ],
+      "iosTests": [
+        "/home/user/agrent-ios/Tests/LunarTests.swift (9: path is one month in the farm zone, unknown values, words are the web's, split day, warning strikes sowing only, warnings worded per kind, signals become blocks per day, notes, signals path)"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI List + NavigationLink(value:)",
+        "Text.strikethrough + accessibilityLabel",
+        "async let"
+      ],
+      "androidApproach": "Two parallel loads (lunar + signals) with the signals failure isolated (runCatching -> unknown); LunarWords as a Kotlin object with byte-identical strings and ported tests; strikethrough via TextDecoration.LineThrough plus contentDescription carrying the spoken suffix.",
+      "size": "M",
+      "dependsOn": [
+        "Feature: «Календари» hub",
+        "FeatureFlags store",
+        "Active farm (FarmPath.openSlug equivalent)",
+        "BgDate month/day formatting"
+      ],
+      "roleOrFlagGating": "Behind lunar.enabled (404 when off). /api/lunar is not tenant-scoped; /agro/signals is allowlisted for MECHANISATOR, so every role."
+    }
+  ],
+  "crossCutting": [
+    "Shared chart platform: Swift Charts is used in ~12 places (task trend, temperature, wind, pressure, rainfall, crop sparklines, risk index with gaps, rain/temperature bars, cost months/types). Android needs ONE chart layer (Vico or in-house Canvas) supporting line+point symbols, dashed strokes, bars with per-bar opacity, rule marks, gaps as separate series, fixed domains, hidden axes, and Bulgarian axis labels from BgDate only.",
+    "Chart scrub: iOS chartScrub lets a held finger (or a VoiceOver swipe) read values and a tap open the target; ChartScrubRatchetTests guards adoption. Android equivalent: pointerInput long-press reader + semantics with a per-chart summary sentence and custom actions/value descriptions for TalkBack.",
+    "Bulgarian formatting is a contract: BgDate (dayMonth, dayMonthShort, weekdayShort, weekdayDay, hourMark, weekdayHour, monthYearTitle, time, isoDay), Num.text, Plural.bg, Money/InsurancePremium.eur, WeatherWords.number — decimal comma, space grouping (none for pressure), real minus sign U+2212, NBSP before %, never -0°. Port as pure Kotlin with the iOS test vectors, and guard (lint or unit test) against java.text/DateTimeFormatter use outside BgDate.",
+    "Farm calendar is Europe/Sofia everywhere (lunar days, calendar 'now', thresholds year, rainfall days); CI runs in UTC and an iOS bug came from parsing a day in the device zone. Use java.time with explicit ZoneId; never parse a YYYY-MM-DD as an instant.",
+    "Lenient decoding everywhere in this area: unknown enum values (risk level, priority, journal type, task status, signal kind, lunar keys, calendar origin) decode to Unknown/ignored instead of failing a page; list elements that fail are skipped (AgroCalendar.Lenient). kotlinx.serialization needs custom serializers or coerceInputValues plus @Serializable sealed fallbacks.",
+    "Wire decimals (stock quantities) must not pass through Double: decode as string to BigDecimal.",
+    "Cache-first loading (ResponseCache keyed by user + farm) with per-value freshness drives copy (a stale satellite reading never says «днес»); pull-to-refresh bypasses cache-first. Weather and third-party answers are NOT cached on disk; the wind grid is only in memory for 30 minutes.",
+    "Third-party HTTP (Open-Meteo, Apple attribution assets) still carries the client headers, uses no URL disk cache and no cookies — a separate OkHttp client without Cache or CookieJar.",
+    "Location privacy: only one file may let a position leave the device, and only rounded to 0.05 degrees with at most 2 decimals; PrivacyManifestTests enforces it on iOS. Android: ACCESS_COARSE_LOCATION only for this area, a single WeatherPlace.kt, and a unit/source test that no other file reads Location lat/lon for a request.",
+    "Role and surface gating: MECHANISATOR is allowlisted only for /api/t/{slug}/(farm-tasks|field-operations|tasks|locations|agro); «Начало», news, MZH, insurance, knowledge are 403 operator_scope. Blocks and actions consult BottomTabsStore.permitted before offering a link.",
+    "Feature flags from /api/auth/me: lunar.enabled (lunar calendar), assistant.enabled (risk analysis buttons); agro.calendar is declared but unused on iOS.",
+    "Sign-out reset: dashboard block preferences, news preferences, risk trend metric, agro calendar region, wind-field memory cache and any per-user DataStore must be cleared (iOS SessionReset with a test that fails on an unaccounted singleton).",
+    "Outward-facing writes ship unfired: the insurance lead POST must never run from development, CI or screenshot tooling; the MZH key-points POST spends AI budget and should be fixture-backed in tests.",
+    "Accessibility: 44pt (48dp on Android) targets, glyph as second channel beside colour (picker, task-trend legend, risk chips), spoken labels built from values (MetaSeparator '·' is read as 'middle dot'), Voice Control input labels Cyrillic first (Android: contentDescription + stateDescription; no direct Voice Access alternative names), layouts that stack at accessibility text sizes, motion that stops for assistive tech.",
+    "Semantic colours from Palette only (CI guard on iOS): Palette.ChartSeries, accent/accentDeep, warning, error, Palette.Weather.*, Palette.Map.*, risk chip pairs. Android needs a Palette object generated from the same design tokens.",
+    "In-app browser for every outbound link (news articles, MZH documents, bulletin, soil sources, weather attribution) with https-only checks: Custom Tabs on Android.",
+    "UI-test fixtures: iOS serves synthetic fixtures (agro-calendar-north/south, weather fixture with a low, wind fixture) under #if DEBUG; Android needs a debug-only interceptor with the same fixtures and a source test keeping it out of release.",
+    "«За Вас» (For You) is part of Channels (Agrent/Channels/ForYouView.swift), not of «Начало»; it is inventoried by the channels area, not here."
+  ],
+  "traps": [
+    {
+      "trap": "WeatherKit has no Android counterpart, and it powers the main weather card and sheet (current, hourly, daily, alerts, pressure trend, condition symbols, attribution).",
+      "evidence": "/home/user/agrent-ios/Agrent/Weather/WeatherSource.swift (AppleWeatherSource), project.yml line 148-150 com.apple.developer.weatherkit; no weather route in /home/user/agrent-ios/Tests/Contract/agri-saas-routes.txt; server already pulls Open-Meteo in /home/user/agri-saas/src/app-layer/jobs/weather-pull.ts and src/lib/weather/open-meteo-client.ts",
+      "androidImplication": "A provider decision is needed before the weather card can be built: Open-Meteo direct (no alerts, compute pressure trend yourself, WMO codes to icons) or a new server weather proxy (server work, but one licence and caching point). Either way the Bulgarian words and charts must be fed from a different shape."
+    },
+    {
+      "trap": "Open-Meteo free tier is non-commercial; the owner accepted it for iOS (2026-11-06), and the wind field costs 170 location-calls per open.",
+      "evidence": "/home/user/agrent-ios/Agrent/Weather/WindFieldSource.swift (customer-api host only with a key; 30-minute in-memory cache; comment that a paid key must go through the server because the repo is public)",
+      "androidImplication": "Doubling clients doubles calls against the same free quota from a commercial product; confirm the licence posture for Android and keep any paid key server-side."
+    },
+    {
+      "trap": "Stale privacy docblock: AppleWeatherSource says the person's location never leaves the phone, but since #671 the rounded phone position is sent.",
+      "evidence": "/home/user/agrent-ios/Agrent/Weather/WeatherSource.swift docblock vs /home/user/agrent-ios/Agrent/Dashboard/WeatherPlace.swift and the NSLocationWhenInUseUsageDescription in project.yml",
+      "androidImplication": "Do not copy the docblock or the privacy claim; the Play data-safety form must declare approximate location shared with a third party (Open-Meteo or Apple equivalent)."
+    },
+    {
+      "trap": "The news tape needed UIKit because a SwiftUI animation is hit-tested where it ENDS, cannot be held or dragged, and inside a safe-area inset it grew to the whole screen; a layout loop (#729) re-rendered it endlessly.",
+      "evidence": "/home/user/agrent-ios/Agrent/Dashboard/TapeScrollView.swift (sizeThatFits, CADisplayLink, long-press with minimumPressDuration 0), /home/user/agrent-ios/Tests/NewsTapeLayoutTests.swift",
+      "androidImplication": "Do not use Modifier.basicMarquee: it cannot be held, dragged or tapped per item and ignores the owner's 26 pt/s and stop-for-assistive-tech rules. Build a frame-driven offset with explicit hit-testing and a fixed height, and add a recomposition-count test."
+    },
+    {
+      "trap": "Rotation must stop under Reduce Motion, VoiceOver AND Switch Control; Android has no single equivalent flag.",
+      "evidence": "/home/user/agrent-ios/Agrent/Dashboard/NewsStrip.swift NewsStripRules.rotates; NachaloBlocksTests testTheStripTurnsOnlyWithoutReduceMotionOrVoiceOver",
+      "androidImplication": "Combine Settings.Global.ANIMATOR_DURATION_SCALE == 0 (and the accessibility 'remove animations' setting), AccessibilityManager.isTouchExplorationEnabled (TalkBack) and the enabled-services list for Switch Access, observed live via listeners."
+    },
+    {
+      "trap": "Two trend routes with different defaults: /dashboard/task-trend defaults to 14 days, /dashboard/trends to 90 and may return fewer days than requested.",
+      "evidence": "/home/user/agrent-ios/Agrent/Dashboard/DashboardStore.swift (days=14 passed explicitly), /home/user/agrent-ios/Agrent/Dashboard/TrendModels.swift docblock",
+      "androidImplication": "Always pass days explicitly and plot what the server returned."
+    },
+    {
+      "trap": "Chart axes leaked English ('Sep 14') on an en_BG device because a bare AxisMarks used the device locale, and the CI guard could not see it.",
+      "evidence": "/home/user/agrent-ios/Agrent/Dashboard/DashboardView.swift task-trend chart comment; /home/user/agrent-ios/Agrent/FarmRisk/RiskTrendView.swift inline BgDate.dayMonthShort",
+      "androidImplication": "Android devices are often en-* too: every axis formatter must come from BgDate with Locale('bg'); add a test that renders axis labels on an en_US default locale."
+    },
+    {
+      "trap": "Cloud is a gap, never zero; a cached reading must never say «днес»; readings are published one by one but sorted only at the end.",
+      "evidence": "/home/user/agrent-ios/Agrent/FarmRisk/RiskTrendView.swift (one series per clear run), /home/user/agrent-ios/Agrent/FarmRisk/FarmRiskView.swift acquisition(), /home/user/agrent-ios/Agrent/FarmRisk/FarmRiskStore.swift (sequential, generation counter)",
+      "androidImplication": "Chart library must support broken series; freshness must flow from the cache to the UI per row; avoid parallel fan-out of 'analysis' calls (it was deliberately sequential) and re-sorting while rows arrive (rows jump under the finger)."
+    },
+    {
+      "trap": "Insurance lead is irreversible: idempotency key from an input fingerprint, never auto-retried, no 409 path, server price wins, engineVersion is an Int (a String broke decoding after the lead was created, #182).",
+      "evidence": "/home/user/agrent-ios/Agrent/FarmRisk/FarmRiskStore.swift ask(), /home/user/agrent-ios/Agrent/FarmRisk/FarmRiskModels.swift CreatedLead",
+      "androidImplication": "Persist the key across process death (SavedStateHandle), decode the response leniently so a decode failure after a 2xx is not shown as 'not sent', and never block sending on connectivity checks."
+    },
+    {
+      "trap": "Money and area parsers use DIFFERENT separator rules (money: one separator followed by three digits is thousands; area: ',' and '.' are both decimal, space is grouping).",
+      "evidence": "/home/user/agrent-ios/Agrent/FarmRisk/InsurancePremium.swift (moneyCents, areaDecares, separatedGroups #682), /home/user/agrent-ios/Tests/InsurancePremiumTests.swift (32 cases)",
+      "androidImplication": "Do not use NumberFormat/DecimalFormat parsing; port the hand-written parsers and all 32 tests verbatim."
+    },
+    {
+      "trap": "Locale must be explicit: the insurance catalogue needs ?locale=bg (server ignores Accept-Language), the soil guide needs ?lang=bg.",
+      "evidence": "/home/user/agrent-ios/Agrent/FarmRisk/InsuranceCatalogue.swift, /home/user/agrent-ios/Agrent/Knowledge/SoilGuide.swift SoilGuideAPI.path",
+      "androidImplication": "Hard-code the query parameter; never derive it from the device locale."
+    },
+    {
+      "trap": "The agro calendar region is required and has no server default; MM-DD windows wrap New Year; an unknown origin or a missing citation drops a window.",
+      "evidence": "/home/user/agrent-ios/Agrent/Calendars/AgroCalendarAPI.swift, /home/user/agrent-ios/Agrent/Calendars/AgroCalendar.swift, AgroCalendarTests testAWindowCanWrapTheYear / testAWindowWithoutACitationIsLeftOut",
+      "androidImplication": "Never send a default region silently; window 'is now' logic must handle from > to; drop rather than crash."
+    },
+    {
+      "trap": "Lunar warnings: an unknown signal kind must COUNT as a warning (dropping hides a frost), a failed signals read must leave warnings unknown (not 'none'), and past the horizon nothing is claimed.",
+      "evidence": "/home/user/agrent-ios/Agrent/Lunar/AgroSignals.swift, /home/user/agrent-ios/Agrent/Lunar/LunarWords.swift warningNotes",
+      "androidImplication": "Model warnings as a tri-state (known/unknown) with a horizon; strikethrough needs a spoken suffix for TalkBack."
+    },
+    {
+      "trap": "Dashboard preferences are device-local and carry a one-time migration flag; an old arrangement is replaced, not merged.",
+      "evidence": "/home/user/agrent-ios/Agrent/Dashboard/DashboardBlock.swift DashboardPreferences (dashboard.nachaloSet2026), NachaloBlocksTests testAnArrangementOfTheOldTabloIsReplacedNotMerged",
+      "androidImplication": "A fresh Android install simply starts on the default set; do not port the migration flag, but do clear preferences on sign-out (shared devices)."
+    },
+    {
+      "trap": "The soil guide is offered to every role but its route is tenant-scoped /knowledge, outside the MECHANISATOR API allowlist.",
+      "evidence": "/home/user/agrent-ios/Agrent/Design/AppMenu.swift («Почва» every role) vs /home/user/agri-saas/src/lib/auth/guard.ts isOperatorAllowedPath (farm-tasks|field-operations|tasks|locations|agro) and src/middleware.ts operator_scope 403",
+      "androidImplication": "Verify on the server before mirroring; either hide «Почва» for MECHANISATOR or ask the server to allowlist /knowledge/soil-guide."
+    },
+    {
+      "trap": "Map overlays rely on exact Web Mercator projection; a centre ± span approximation drew wind 11-40 pt off.",
+      "evidence": "/home/user/agrent-ios/Agrent/Weather/WindFlow.swift (MapArea/WindProjection on MKMapPoint), WindFieldTests testTheProjectionFollowsTheMap",
+      "androidImplication": "Project with the chosen map SDK's projection or exact Mercator against the camera, and re-project on every camera move; Canvas overlay must not intercept gestures."
+    },
+    {
+      "trap": "Owner-approved Bulgarian strings are byte-specific (NBSP, U+2212 minus, «» quotes, «под 1 %»), and the lunar words are copied from the web's messages so the two say the same thing.",
+      "evidence": "/home/user/agrent-ios/Agrent/FarmRisk/RiskWithinField.swift percent(), /home/user/agrent-ios/Agrent/Lunar/LunarWords.swift, /home/user/agrent-ios/Agrent/Dashboard/CampaignProgress.swift",
+      "androidImplication": "Keep these strings in Kotlin word objects (not translated resource files edited by hand), share test vectors with iOS, and compare byte-for-byte."
+    }
+  ],
+  "openQuestions": [
+    {
+      "question": "Which weather source does Android use for the «Времето» card and sheet?",
+      "why": "iOS uses Apple WeatherKit (current, 10-day, alerts, pressure trend), which Android cannot call. Everything else in weather already uses Open-Meteo.",
+      "options": [
+        "Open-Meteo directly from the phone (no alerts; pressure trend computed locally)",
+        "A new agri-saas weather proxy route reusing the server's Open-Meteo client (one cache, one licence point, both clients could move to it)",
+        "Google Weather API or another paid provider"
+      ],
+      "recommended": "Open-Meteo directly for v1 (matches what iOS already does for rain, risk trend and wind), with the WeatherRepository interface so a later server proxy can replace it; drop the alerts section on Android until a source exists."
+    },
+    {
+      "question": "Is the Open-Meteo free tier acceptable for the Android app too?",
+      "why": "The free tier is non-commercial; iOS shipped with it by owner decision (2026-11-06). Android doubles call volume against one limit; the wind field alone is 170 calls per open.",
+      "options": [
+        "Yes, same posture as iOS",
+        "Buy a commercial plan and route through the server",
+        "Defer the wind field on Android"
+      ],
+      "recommended": "Same posture as iOS for the first release, with a 30-minute in-memory cache; revisit when daily calls approach 5k."
+    },
+    {
+      "question": "Does the animated wind/pressure/cloud overlay ship in the first Android release?",
+      "why": "It is the single largest item in this area (XL), depends on the Android map SDK choice, and is a delight feature rather than core field work.",
+      "options": [
+        "Ship with parity",
+        "Ship isobars and wind arrows without particles first",
+        "Defer to a later phase"
+      ],
+      "recommended": "Defer to the phase after the map is stable; ship the 'weather at this point' sheet from the map in v1."
+    },
+    {
+      "question": "Does the insurance enquiry ship in the first Android release?",
+      "why": "It is an irreversible, outward-facing write to a partner; the owner made the first real send on iOS, and the premium arithmetic is a contract with 32 tests.",
+      "options": [
+        "Ship with parity, hidden behind a server flag until verified",
+        "Ship the risk list without «Застраховай»",
+        "Ship later"
+      ],
+      "recommended": "Build it in the Farm Risk phase but keep the toolbar action off until the owner makes the first Android send in a supervised session."
+    },
+    {
+      "question": "Should «Начало» block selection be stored per device (like iOS) or synced through a new server preference?",
+      "why": "iOS keeps it in UserDefaults with no server route; a person with both an iPhone and an Android phone would arrange twice.",
+      "options": [
+        "Per device, same as iOS",
+        "Add a server-side preference and adopt it on both clients"
+      ],
+      "recommended": "Per device for parity; file a server issue if both-platform users appear."
+    },
+    {
+      "question": "How does the news tape behave under TalkBack and Switch Access?",
+      "why": "iOS stops rotation and shows the newest headline plus «Следваща новина», with one accessibility element carrying an action per headline. Android has custom actions too, but TalkBack users navigate differently.",
+      "options": [
+        "Same as iOS: still mode with a next button and custom actions",
+        "Show a static list of the ten headlines instead"
+      ],
+      "recommended": "Same as iOS, so the two clients behave alike and the owner's rule is kept."
+    },
+    {
+      "question": "Should «Почва» be visible to a MECHANISATOR on Android?",
+      "why": "The menu offers it to every role, but the tenant-scoped /knowledge route is outside the operator allowlist, so it likely answers 403 for that role.",
+      "options": [
+        "Hide it for MECHANISATOR on Android",
+        "Ask the server to allowlist /knowledge/soil-guide and show it",
+        "Mirror iOS exactly and accept the 403"
+      ],
+      "recommended": "Verify on the server first; if it 403s, ask for the allowlist change (it is read-only reference text) and file an iOS issue."
+    },
+    {
+      "question": "Is the agro calendar gated by the 'agro.calendar' flag on Android?",
+      "why": "iOS declares the flag but never checks it; the calendar is visible to everyone.",
+      "options": [
+        "Ungated, like iOS",
+        "Gate on agro.calendar"
+      ],
+      "recommended": "Ungated, like iOS, unless the server flag is meant to be live; confirm the flag's current row."
+    },
+    {
+      "question": "Which location permission does Android ask for, and when?",
+      "why": "Only the coarse, rounded position is used here, and iOS asks when «Начало» appears. Android 12+ lets a person grant approximate only; the map may want precise for 'which parcel am I in'.",
+      "options": [
+        "Coarse only, asked on Начало",
+        "Precise on the map, coarse for weather, asked in context"
+      ],
+      "recommended": "Ask for coarse on «Начало» with the same Bulgarian rationale, and request precise separately and in context on the map (Locations area)."
+    },
+    {
+      "question": "Which chart library does Android standardise on?",
+      "why": "This area alone needs lines with symbols and dashes, gaps, bars with opacity, rule marks, fixed domains, sparklines and an accessible scrub; picking per screen will diverge.",
+      "options": [
+        "Vico (Compose-native, maintained)",
+        "An in-house Canvas chart kit",
+        "MPAndroidChart (View-based, unmaintained)"
+      ],
+      "recommended": "Vico for standard charts, with a thin in-house wrapper owning BgDate axis formatting, Palette colours and the scrub/TalkBack layer; fall back to Canvas only where Vico cannot express gaps."
+    }
+  ]
+}

@@ -1,0 +1,498 @@
+{
+  "summary": "Server (agri-saas, read 2026-12-09, live prod checked the same day): the native auth surface is platform-neutral and ALREADY admits Android. Live probes: GET /api/auth/native/start with redirect_uri=bg.agrent.android://auth/callback -> 307, bg.agrent.app -> 307, an unlisted scheme -> 400, so the allowlist entry is set and enforcing. PKCE is S256-only. Exchange, refresh, revoke and /me are under /api/auth (public at the Edge, so the 426 gate never blocks them). Bearer reaches every /api route through auth() -> resolveBearerSession (src/auth.ts:1381-1416), and a guard holds raw getServerSession at zero. The client-header contract already names android: usage-counter.ts:70 has KNOWN_PLATFORMS ios|android|web, and the 426 gate (middleware.ts:304-307) is platform-agnostic, so Android sends `X-Agrent-Client: android/<maj>.<min>` and `x-agrent-client-version: 3` with no server change. Five server gaps block a release-grade Android client, in this order: (1) PUSH. PushPlatform is WEB|IOS only, there is no FCM code at all, and all native push goes through APNs in three jobs (push-send, push-summary, person-push-send). This is the biggest change (L). (2) App Links. /.well-known/assetlinks.json returns 404 live; only the AASA route exists (S). (3) Sign in with Apple on Android. The web Apple provider IS registered live (/api/auth/providers lists apple), but native/start allows only google and microsoft-entra-id, so Android needs a one-line provider addition plus a device check of form_post through a Custom Tab (S). (4) Google Play account-deletion policy. No web UI anywhere calls /api/account/deletion, yet Play needs a web resource where people can request deletion (M). (5) Privacy copy. The notice names iOS and Apple Weather (collectDiagnostics, collectWeatherPlace) (S). Smaller items: an Android pin file for mirrored copy, Kotlin output from generate-tokens.mjs (or Android reads design/tokens.json itself), and docs/api-compatibility.md 'app first' rewritten for two native apps. The OpenAPI spec is codegen-capable but heavy: 11.1 MB, OpenAPI 3.1.0, 493 paths, 668 schemas, x-api-version 3, x-minimum-client-version 1. Recommendation: mirror iOS's hand-written lenient models, and add a JVM contract test against a vendored spec and route snapshot, which is cheap because Android unit tests run on Linux, unlike XCTest. Android skeleton (/home/user/agrent-android, 718 lines of Kotlin, last commit 2026-09-20, never run on a device): keep the shape, the PKCE helper, the single-flight refresh idea and the manifest callback wiring. Rewrite almost everything else. It hard-codes tenant slug 'agrent'. It wipes tokens on ANY refresh >=400 (iOS wipes only on 401). It holds the PKCE verifier in memory only, so process death during the Custom Tab breaks sign-in. It hard-codes a 10-minute token TTL (the server sends expiresIn=900). Its LogEntryType enum is strict, has a phantom OTHER and is missing 5 server values, which is the exact list-wipe bug iOS paid for. It sends no client headers, never calls /native/revoke on sign-out, leaves allowBackup at its default, uses deprecated EncryptedSharedPreferences, shows raw English exception text, has no tests, and has none of iOS's auth states (terms, access key, MFA code, deletion pending, suspended). Toolchain: AGP 8.7.2, Kotlin 2.0.21, compose BOM 2024.10.01, Gradle 8.10.2, security-crypto 1.1.0-alpha06. Current as of today: AGP 9.5.3 stable, Kotlin 2.5.0, BOM 2026.12.00, Gradle 9.9.3, browser 1.10.0. This container has JDK 21.0.13 but NO Android SDK (~/Android absent, ANDROID_HOME unset), so it can only do JVM unit tests unless an SDK is provisioned.",
+  "touchpoints": [
+    {
+      "topic": "Native auth start (system-browser handoff)",
+      "status": "works-unchanged",
+      "evidence": "agri-saas src/app/api/auth/native/start/route.ts:28-114. Reads redirect_uri, code_challenge, code_challenge_method; refuses anything but S256 (:42-47). Allowlist gate via classifyRedirect (:50). provider defaults to 'google', closed set {google, microsoft-entra-id} (:84-88). Redirect built from env.APP_URL (:107). Handoff in an HttpOnly SameSite=Lax cookie with max age HANDOFF_COOKIE_MAX_AGE_SECONDS=600 (src/lib/auth/native/auth-codes.ts:50). Live 2026-12-09: android scheme -> 307, iOS scheme -> 307, unlisted -> 400.",
+      "androidAction": "Launch with Custom Tabs, passing provider=google|microsoft-entra-id, the same two the iOS AuthClient.Provider enum offers (agrent-ios Agrent/Auth/AuthClient.swift:48-51). Persist the PKCE verifier and an attempt id (encrypted, short-lived) so the flow survives process death while the Custom Tab is in front. The whole round trip must finish within the 10-minute handoff cookie. Rate limit is 10/min per (IP, UA-hash) at the Edge."
+    },
+    {
+      "topic": "Redirect allowlist (NATIVE_AUTH_REDIRECT_ALLOWLIST)",
+      "status": "works-unchanged",
+      "evidence": "src/env.ts:341 z.string().default(''); prefix match in classifyRedirect (auth-codes.ts:295), re-checked at /complete (complete/route.ts:65). deploy/env.prod.example:51 lists the key. Live: bg.agrent.android://auth/callback accepted.",
+      "androidAction": "Keep the scheme bg.agrent.android (or whatever is final) in ONE Gradle value feeding both the manifest placeholder and BuildConfig. If applicationId or scheme changes, the VM .env must be edited AND the app container RECREATED, not restarted. Then verify both ways: allowed -> 307, unlisted -> 400."
+    },
+    {
+      "topic": "Native auth complete (MFA gate, code mint)",
+      "status": "works-unchanged",
+      "evidence": "src/app/api/auth/native/complete/route.ts:45-178. If token.mfaPending, it redirects the BROWSER to /t/{slug}/auth/mfa?next=… (:123-148), so the TOTP code is typed inside the Custom Tab. Only ?code= travels back to the app (:170-177). Other errors: session_not_tracked 409, session_invalid 401, mfa_required 403.",
+      "androidAction": "Nothing extra for MFA on Google/Entra: the web challenge page runs inside the Custom Tab. Handle a callback carrying ?error= and map the server codes to Bulgarian UserMessage text."
+    },
+    {
+      "topic": "Code exchange",
+      "status": "works-unchanged",
+      "evidence": "src/app/api/auth/native/exchange/route.ts:35-108. Body {code, code_verifier|codeVerifier} (:44-45). Every failure is the uniform 400 invalid_grant. Response {accessToken, refreshToken, tokenType:'Bearer', expiresIn:900, refreshExpiresAt} (:96-102). redirect_uri in the body is ignored.",
+      "androidAction": "Use expiresIn from the response; do NOT hard-code a TTL (the skeleton assumes 10 min). Build the body with kotlinx.serialization, never string interpolation."
+    },
+    {
+      "topic": "Refresh rotation, family revoke, replay grace",
+      "status": "works-unchanged",
+      "evidence": "src/app/api/auth/token/refresh/route.ts:38-124. Refusals are uniform 401 invalid_grant (:34-36). LOGIN_LIMIT preset (:123). src/lib/auth/native/refresh-tokens.ts: ACCESS_TOKEN_TTL_SECONDS=900 (:56), REFRESH_TOKEN_TTL_SECONDS=30d (:65), REFRESH_REPLAY_GRACE_SECONDS=120 (:72). A consumed token re-presented outside the grace window revokes the family AND the session (:247-262). A lost atomic claim also revokes (:300-312). The session slides on refresh (#3004, :~314).",
+      "androidAction": "Single-flight refresh behind a Mutex. Persist the newest pair atomically. Drop tokens ONLY on 401 from refresh: iOS APIClient.invalidatesToken(status) is status == 401 (agrent-ios Agrent/API/APIClient.swift:1328). 429, 5xx and network errors must keep the pair. Mirror iOS's compare-and-set write: commit a refresh result only if storage still holds the refresh token it started from (APIClient.swift:1330-1340). This covers a refresh that lands after sign-out. If WorkManager jobs refresh too, the lock must be process-wide (one process)."
+    },
+    {
+      "topic": "Native sign-out revoke",
+      "status": "works-unchanged",
+      "evidence": "src/app/api/auth/native/revoke/route.ts (RFC 7009: always 200 {revoked:true}). Exists because /api/auth/logout only clears a cookie (#1204). iOS calls it (AuthClient.swift:853-855).",
+      "androidAction": "On Изход, POST the refresh token to /api/auth/native/revoke (short timeout, best effort), then wipe local state through a SessionReset equivalent. The skeleton's signOut() only clears local prefs (AuthClient.kt:97), which leaves a live refresh token behind."
+    },
+    {
+      "topic": "Bearer reach across the API",
+      "status": "works-unchanged",
+      "evidence": "src/auth.ts:1381-1416: auth() tries the cookie, then falls back to resolveBearerSession. tests/guards/native-bearer-auth-parity.test.ts holds direct getServerSession use under src/app/api at zero. CLAUDE.md 'Auth' section: every /api/account/** route uses auth(). The skeleton's '284 of 353 routes' figure (README.md) is stale: the inventory is now 507 live / 21 retired.",
+      "androidAction": "Send Authorization: Bearer on every request through one OkHttp interceptor. A route that 401s only on mobile points to a guard-escaped raw getServerSession; report it to the server session."
+    },
+    {
+      "topic": "Holds a native session must handle (terms / access key / suspension / deletion / operator scope)",
+      "status": "works-unchanged",
+      "evidence": "src/middleware.ts:448 forbiddenJson('ACCESS_KEY_REQUIRED'). src/app/api/auth/access-key/route.ts (POST {key}, LOGIN_LIMIT, ACCESS_KEY_INVALID). Consent gate -> 403 terms_required, escaped via POST /api/auth/accept-terms (apple/route.ts docblock). /api/auth/me returns 403 ACCOUNT_SUSPENDED with a conditional deletion payload (me/route.ts:121-160). ACCOUNT_DELETION_PENDING comes from src/lib/auth/deletion-pending.ts. operator_scope 403 for MECHANISATOR (middleware.ts:546,618).",
+      "androidAction": "Port iOS's AuthClient.State machine (signedOut, signingIn, signedIn, termsPending, accessKeyRequired, codeRequired, deletionPending, suspended, failed: agrent-ios Agrent/Auth/AuthClient.swift:15-42) together with its screens (TermsAcceptanceView, AccessKeyView, SuspendedView, DeletionPendingView). The skeleton has only signed-in versus not."
+    },
+    {
+      "topic": "Sign in with Apple — server side, and whether Android can offer it",
+      "status": "needs-server-change",
+      "evidence": "POST /api/auth/native/apple verifies an Apple identity token whose audience is APPLE_BUNDLE_ID (src/lib/auth/apple.ts:89,143; flow 'native'). Android has no ASAuthorizationController, so it cannot produce that token. The web flow audience is APPLE_SERVICES_ID, registered as a NextAuth provider (src/auth.ts:472-490). Live 2026-12-09: /api/auth/providers lists ['google','microsoft-entra-id','credentials','apple'], so the web Apple flow IS configured. But native/start's SUPPORTED_PROVIDERS = {google, microsoft-entra-id} (start/route.ts:85) returns 400 unsupported_provider for provider=apple (live-verified). The native Apple route answers 400 invalid_grant live, not 503, so APPLE_BUNDLE_ID is set.",
+      "androidAction": "Offer Apple ONLY if the owner wants iOS users who signed up with Apple (especially with a Hide-My-Email relay address, which never links to a Google account by email) to reach their account on Android. Path: add 'apple' to SUPPORTED_PROVIDERS. The phone then uses the same Custom Tab handoff. The second factor, if owed, is typed in the browser. The /native/mfa ticket route is Apple-native-only and not needed. A device check is needed that Apple's form_post callback keeps NextAuth's state cookies inside a Custom Tab. Google Play does NOT require Apple sign-in."
+    },
+    {
+      "topic": "Passkeys / WebAuthn / access keys",
+      "status": "works-unchanged",
+      "evidence": "No WebAuthn or passkey code in agri-saas (grep for webauthn, passkey and simplewebauthn finds nothing). 'Access keys' are NOT passkeys: they are single-use invite-style codes redeemed at POST /api/auth/access-key to leave the new-account hold (route.ts:1-55, ~39-bit code, LOGIN_LIMIT).",
+      "androidAction": "Build the access-key entry screen (iOS AccessKeyView). No Credential Manager or passkey work is needed for parity. assetlinks get_login_creds is only needed if passkeys or in-app password autofill arrive later."
+    },
+    {
+      "topic": "App Links / .well-known/assetlinks.json",
+      "status": "needs-server-change",
+      "evidence": "src/app/.well-known/apple-app-site-association/route.ts plus src/lib/ios/app-site-association.ts (appIDs 9423GKWL67.bg.agrent.app; components exclude /f/*/opengraph-image, include /m/* and /f/*; webcredentials). Exact public path in src/lib/auth/guard.ts:412. No assetlinks route exists: live GET https://app.agrent.bg/.well-known/assetlinks.json -> 404.",
+      "androidAction": "Needs a server route serving [{relation:['delegate_permission/common.handle_all_urls'], target:{namespace:'android_app', package_name, sha256_cert_fingerprints:[Play App Signing key, upload/debug key]}}] as application/json, plus a PUBLIC_PATH_EXACT entry and a guard. Then add an android:autoVerify intent-filter for https://app.agrent.bg on /f/* and /m/*, mirroring APPLINK_COMPONENTS (excluding the og-image path). Until then, /f and /m links open in the browser."
+    },
+    {
+      "topic": "Client header contract (X-Agrent-Client / x-agrent-client-version / 426)",
+      "status": "works-unchanged",
+      "evidence": "src/lib/observability/usage-counter.ts:70 KNOWN_PLATFORMS = {ios, android, web}; :73 grammar ^([a-z]+)/(\\d{1,3})\\.(\\d{1,3})$; :84 32-byte cap; never rejects. src/lib/errors/api.ts:285 normaliseClient. src/lib/api/contract-version.ts: API_CONTRACT_VERSION=3 (:32), MINIMUM_SUPPORTED_CLIENT_VERSION=1, CLIENT_VERSION_HEADER='x-agrent-client-version', absent or unparseable is served. middleware.ts:304-307 returns 426 {error:'client_version_unsupported', minimumSupportedVersion, currentVersion, message} on non-public /api paths only. Nothing assumes 'ios/'. iOS: agrent-ios Agrent/API/ClientHeader.swift (contractVersion = 3; an unreadable version sends NO X-Agrent-Client, never 0.0).",
+      "androidAction": "One stamping interceptor: X-Agrent-Client: android/<major>.<minor> derived from versionName (omit the header if versionName does not fit the grammar), and x-agrent-client-version: 3, a constant raised only in a release that decodes the newer contract. Add a JVM test that every OkHttp request passes the interceptor (iOS has a source test for unstamped URLRequests). Treat a 426 as 'update the app' with a Play Store link, never as a generic error."
+    },
+    {
+      "topic": "Push notifications (APNs today, nothing for Android)",
+      "status": "needs-server-change",
+      "evidence": "prisma/schema/automation.prisma:56-59 `enum PushPlatform { WEB IOS }`; PushSubscription has endpoint/p256dh/auth (web), deviceToken + apnsEnvironment (iOS), with per-platform CHECK constraints (migration 20261014060000_push_subscription_platform). src/app-layer/schemas/push.schemas.ts:140 PushRegistrationSchema = union(web, ApnsRegistrationSchema{platform:'IOS', deviceToken hex 64-200, environment?}). src/app-layer/usecases/push-subscription.ts:112 deletes other users' rows for the same IOS token (runWithoutRls 'push-device-token-handover', src/lib/db/rls-middleware.ts:~187). src/lib/notifications/apns.ts: sendApnsToUser (:174), sendApnsToPerson (:238), payload {aps:{alert,sound}, link?} plus apns-collapse-id (:511-531). Callers: app-layer/jobs/push-send.ts, push-summary.ts, person-push-send.ts. Device counts are typed 'WEB'|'IOS' (push-send.ts:115-119, push-summary.ts:90-95). There is NO FCM/Firebase code (the only 'fcm' hit is the Web Push host fcm.googleapis.com in webhook-safety.ts:23).",
+      "androidAction": "Blocked on the server FCM transport (see serverChangesNeeded). Client side: Firebase Messaging, token registration per farm at POST/DELETE /api/t/{slug}/push-subscriptions with {platform:'ANDROID', fcmToken} (the shape is the server's call), onNewToken re-registration, a notification channel, the POST_NOTIFICATIONS runtime permission (API 33+), and tap routing of the root-relative `link` through the same router as iOS PushLink/PushRouteAction."
+    },
+    {
+      "topic": "Realtime streams (SSE)",
+      "status": "works-unchanged",
+      "evidence": "Route inventory: /api/me/stream, /api/notifications/stream, /api/t/{tenantSlug}/assistant/stream are live. The bus has a person:<userId> channel. Stream frames carry kind plus a tenantId sentinel ('person' for dm). CLAUDE.md 'The realtime bus has THREE addresses'.",
+      "androidAction": "Consume with OkHttp (okhttp-sse or a manual line reader) through the same stamping and bearer interceptor. Foreground-only, as on iOS (LiveUpdates). Never filter dm frames by tenant membership."
+    },
+    {
+      "topic": "Route inventory + agrent-ios#132 client-half contract",
+      "status": "works-unchanged",
+      "evidence": "src/generated/route-inventory.json: append-only, 528 entries (507 live, 21 retired), _README names agrent-ios#132 as consumer. tests/guards/route-inventory-ledger.test.ts. iOS half: scripts/refresh-agri-saas-routes.sh produces Tests/Contract/agri-saas-routes.txt (stamped sha 36edd5b, 507 live / 21 retired). Tests/Contract/app-routes.txt (199 app paths) is checked by RouteContractTests. .github/workflows/agri-saas-routes.yml runs weekly, not on PRs.",
+      "androidAction": "Join with the same three parts: a copy of the refresh script writing app/src/test/resources/contract/agri-saas-routes.txt; a generated app-routes.txt from the Kotlin path builders (one FarmPath-like builder so the list is derivable); a JVM unit test asserting every built path is live, with the NextAuth catch-all allowlisted; and a scheduled-only workflow. This runs on Linux CI, unlike iOS's macOS-bound test. The server's inventory needs no change. Optionally mention agrent-android in its _README."
+    },
+    {
+      "topic": "Mirrored Bulgarian copy (tests/guards/ios-mirrored-copy.json)",
+      "status": "needs-server-change",
+      "evidence": "tests/guards/ios-mirrored-copy.json: 13 phone files, 134 pinned strings, keyed 'Agrent/<file>'. tests/guards/ios-mirrored-copy-is-pinned.test.ts fails on a reword or deletion and names the Swift file. iOS half: .github/workflows/agri-saas-mirrored-copy.yml (weekly). Messages live at messages/{bg,en}/app.json.",
+      "androidAction": "Either (a) add tests/guards/android-mirrored-copy.json keyed by Android file or string resource name, with the guard generalised to read both pin files, or (b) generate res/values-bg/strings.xml for the mirrored keys from agri-saas messages/bg/app.json at sync time, so drift is impossible by construction, plus a vendored-hash check like iOS VendoredTokensTests. Either way it needs one server-side decision."
+    },
+    {
+      "topic": "Feature flags exposure (/api/auth/me featureFlags)",
+      "status": "works-unchanged",
+      "evidence": "src/app/api/auth/me/route.ts:230 resolveFlags(session.user.id), returned at :395. Flags are per user and cohort, NOT per platform. Server-gated keys: social.channels (26 sites), social.public-profile, social.direct-messages, social.person-blocks, library.enabled, lunar.enabled, assistant.*, agro.calendar, integrations.google, usage.events, social.farm-media. iOS also reads agro.orthophoto (Agrent/Core/FeatureFlags.swift: absent means off, {} means kill switch, memory-only, never persisted).",
+      "androidAction": "Copy iOS FeatureFlags semantics exactly: no local defaults, the empty map means everything off, never persisted, adopted only from a network answer. Note that a flag cannot target 'iOS only'. A feature Android has not built simply stays absent, but any flag-gated surface Android ships goes live the moment the cohort includes that user."
+    },
+    {
+      "topic": "Bottom-tab path vocabulary shared with iOS",
+      "status": "works-unchanged",
+      "evidence": "src/lib/account/bottom-tabs.ts:1-58: an ordered array of tenant-relative suffixes, shape-validated only (MAX 12, ≤64 chars, unique), no server allowlist; returned as user.bottomTabOrder in /api/auth/me and written via PUT /api/account/bottom-tabs. iOS enum agrent-ios Agrent/Tabs/AppSurface.swift (e.g. '/exchange', '/farm-tasks', '/dashboard'). docs/nav-vocabulary.md pins the path strings as shared with iOS.",
+      "androidAction": "Reuse iOS's AppSurface suffix strings byte-for-byte. The stored order ROAMS between the person's iPhone, Android and web. An Android-invented suffix would show as 'not shown' on iOS. Resolve against reachable surfaces on every render (role or module may change)."
+    },
+    {
+      "topic": "Server code branching on platform (summary)",
+      "status": "works-unchanged",
+      "evidence": "grep -ri android in src/: only usage-counter.ts:70 (accepts it), a PWA UA regex in lib/observability/module-metrics.ts:34, PWA install prompt, offline durability comments, the fcm.googleapis.com Web Push host. Platform-specific runtime code exists only for iOS: PushPlatform.IOS/APNs, the AASA route, native/apple + native/mfa (Apple identity token), the provider allowlist. About 148 src files cite agrent-ios in comments. Many encode client-protective decisions Android inherits for free: ids moved out of query strings because CFNetwork logs URLs (e.g. api/social/blocks/route.ts:28, api/public/eik-check/route.ts:96); no Accept-Language negotiation (src/lib/i18n/request-locale.ts: locale comes from the uiLanguage claim, fallback bg).",
+      "androidAction": "Do not send Accept-Language expecting localisation: the server localises refusals from the session claim. Keep identifiers out of query strings, matching iOS. Nothing on the server will reject an Android client for being Android."
+    },
+    {
+      "topic": "Rate limits and slow mode for a new client",
+      "status": "works-unchanged",
+      "evidence": "CLAUDE.md 'API Rate Limiting'. Mutation tier 60/min keyed (IP, userId). Read tier 120/min at the Edge for GET+HEAD keyed (IP, userId, tenantSlug) (src/lib/rate-limit/read-methods.ts). Native handoff legs are in the Edge 'high' tier, 10/min per (IP, UA-hash) (start/route.ts:116-126, exchange/route.ts:111-121). refresh uses LOGIN_LIMIT. Slow mode is 15/min for an account that is unverified or <7 days old (src/lib/security/slow-mode.ts), per ACCOUNT, not per client. 429 carries Retry-After.",
+      "androidAction": "Honour Retry-After on 429/503 (iOS APIClient.retryAfterSeconds). Throttle offline prefetch: a farmer with an iPhone and an Android on the same Wi-Fi shares one (IP, user, tenant) read budget. Never retry auth legs in a tight loop."
+    },
+    {
+      "topic": "Payments (App Store 3.1.1 mirrored for Google Play)",
+      "status": "works-unchanged",
+      "evidence": "Server codes name no remedy because native clients may not route to external payment: PAST_DUE_RESTRICTED (src/lib/openapi/paths/helpers.ts:337), billing-audit.paths.ts:79,149, MODULE_DISABLED params.reason 'tenant'|'plan' (src/app-layer/usecases/modules.ts:140-160). No in-app purchase exists on the server.",
+      "androidAction": "Mirror iOS: state the refusal in Bulgarian, with no link to Stripe or the billing portal. Google Play's payments policy is the analogue. The EEA alternative-billing/DMA programmes are an owner decision, not a default."
+    },
+    {
+      "topic": "Sentry / crash reporting",
+      "status": "needs-config",
+      "evidence": "Server: nothing to change. iOS: agrent-ios Agrent/Diagnostics/CrashReporting.swift (sendDefaultPii off, no screenshots, view hierarchy, network breadcrumbs or tap tracing; hang 2s; traces 0.02; DSN only in TestFlight builds). PARITY.md:1855-1864 (owner 2026-11-01 'Sentry, like the web', EU region ingest.de.sentry.io, the same org as agri-saas).",
+      "androidAction": "An owner step creates an Android project in the same Sentry org (EU). Inject the DSN only into the Play internal/production build type. Mirror the scrub settings: no user or IP, no OkHttp breadcrumbs, no screenshot or view hierarchy, no user-interaction tracing, ANR at 2s. Upload the ProGuard/R8 mapping (sentry-android-gradle-plugin) best-effort, never failing the build."
+    },
+    {
+      "topic": "Privacy notice / Play Data safety",
+      "status": "needs-server-change",
+      "evidence": "src/app/privacy/page.tsx:79-82 lists collectWeatherPlace and collectDiagnostics, added for the iPhone's App Store submission (2026-11-26). messages/bg/app.json:6354-6355: weather goes to 'Apple Weather и Open-Meteo'; diagnostics say 'версията на iOS'. privacy.deleteRequest (bg:6342) says deletion can be requested 'от настройките или в приложението', but no web component calls /api/account/deletion.",
+      "androidAction": "Server copy must cover Android (FCM token, Android version, the Android weather source). Play Data safety must match the notice exactly, as App Privacy does for iOS."
+    },
+    {
+      "topic": "Account deletion — Google Play web-deletion requirement",
+      "status": "needs-server-change",
+      "evidence": "POST/DELETE /api/account/deletion exist (src/app/api/account/deletion/route.ts:1-3). grep over *.tsx finds no web caller, so the only deletion entry point today is the iOS app.",
+      "androidAction": "Android in-app deletion mirrors iOS AccountDeletionAPI and DeletionPendingView. Play ALSO requires a web link where a person can request deletion without the app, and none exists yet. See serverChangesNeeded."
+    },
+    {
+      "topic": "OpenAPI spec for codegen",
+      "status": "works-unchanged",
+      "evidence": "src/generated/openapi.json: 11,130,738 bytes, openapi 3.1.0, 493 paths, 668 component schemas, x-api-version 3, x-minimum-client-version 1. Undocumented baseline closed except 12 dormant SSO/SCIM paths (#3080). Breaking changes are gated against the PR base (tests/contracts/openapi-breaking-change.test.ts). iOS hand-writes its models: README.md:203-208 (the spec had zero paths at first); ROADMAP.md:608-631 (the spec is the contract, read it before modelling, and say where it is silent); Agrent/Core/LenientEnum.swift (an unknown enum value or null degrades to .unknown, because strict LogEntryType once risked wiping the whole list).",
+      "androidAction": "Do NOT run whole-spec openapi-generator. 3.1/oneOf support is partial, it would emit strict enums that reproduce the list-wipe bug, and 11 MB of generated code for ~200 used paths is noise. Instead: hand-written kotlinx.serialization models with a LenientEnum serializer (unknown/null -> UNKNOWN), plus a JVM contract test that loads a vendored, sha-stamped openapi.json and asserts (a) each model's non-null fields are in the schema's `required`, (b) the enum cases the app writes exist in the spec, (c) operation paths exist. Optionally generate only the enum lists."
+    },
+    {
+      "topic": "Media uploads (photos)",
+      "status": "works-unchanged",
+      "evidence": "src/lib/storage/index.ts:374-388 FILE_ALLOWED_MIME: pdf, jpeg, png, gif, webp, csv, txt, doc(x), xls(x), json, zip. No HEIC. iOS converts camera HEIC to JPEG (Agrent/Documents/DocumentUploads.swift:21), and avatars are WebP with HEIC refused (Agrent/Account/AccountPicture.swift:12).",
+      "androidAction": "Transcode anything from the Photo Picker or camera (HEIC/HEIF from Pixel or Samsung, Google Photos) to JPEG/WebP before upload. Strip EXIF GPS unless the feature needs it."
+    },
+    {
+      "topic": "Maps, tiles, weather",
+      "status": "unknown",
+      "evidence": "Server tile routes, bearer-authorised: /api/t/{slug}/locations/{id}/basemap/{z}/{x}/{y}, /locations/{id}/tiles/…, /ortho/tiles/{z}/{x}/{y} (licence-gated: 'TestFlight now, App Store only once МЗХ agrees', src/lib/geo/ortho-source.ts:20-35), /agro/locations/{id}/{ndvi,evi,gndvi,ndmi,ndre}-tiles. iOS uses MapKit for the base map and WeatherKit ON DEVICE (agrent-ios Agrent/Weather/WeatherSource.swift; com.apple.developer.weatherkit in project.yml:150). There is no server weather endpoint in the route inventory.",
+      "androidAction": "Owner decisions needed: the base map SDK (Google Maps SDK vs MapLibre), and the weather source (WeatherKit has no Android SDK; options are Open-Meteo direct, a WeatherKit REST proxy on the server, or a new server endpoint). The orthophoto store release gate applies to Play too."
+    }
+  ],
+  "serverChangesNeeded": [
+    {
+      "change": "FCM push transport: add PushPlatform.ANDROID (additive migration plus a PushSubscription_android_shape CHECK); a registration member (e.g. {platform:'ANDROID', fcmToken}) in PushRegistrationSchema; handover/dedupe of the token across users mirroring the IOS deleteMany; src/lib/notifications/fcm.ts implementing FCM HTTP v1 (service-account JWT -> OAuth2 token cached and re-minted; message with notification + data.link + collapse_key/android.collapse_key); a TransportOutcome mapping (UNREGISTERED/404 -> prune, 429/5xx -> retryable, INVALID_ARGUMENT -> failed); wiring into push-send, push-summary and person-push-send (best behind one 'sendNativeToUser/Person' dispatcher); the device-count types widened beyond 'WEB'|'IOS'; env FCM_PROJECT_ID plus an FCM service-account secret in src/env.ts and deploy/env.prod.example, applied with a container RECREATE; optionally a watched readyz capability.",
+      "why": "Android cannot receive any task-assignment, DM, channel or digest notification without it. Web Push is not a native-app transport.",
+      "evidence": "prisma/schema/automation.prisma:56-59 (enum WEB|IOS only); src/app-layer/schemas/push.schemas.ts:140; src/lib/notifications/apns.ts:174,238; src/app-layer/jobs/push-send.ts:53,115-119,191; push-summary.ts:44,90-95,230; person-push-send.ts:76,309; src/app-layer/usecases/push-subscription.ts:112-193; src/lib/db/rls-middleware.ts ~175-200 ('push-device-token-handover'); no FCM code anywhere in src.",
+      "size": "L",
+      "blocksPhase": "Push notifications phase (and any phase whose exit criterion is 'the person is told': task assignment, DMs, channels, digest)"
+    },
+    {
+      "change": "Serve /.well-known/assetlinks.json (route handler, application/json, force-static), with the Android package name and SHA-256 fingerprints of the Play App Signing key and the upload key. Add a PUBLIC_PATH_EXACT entry in src/lib/auth/guard.ts and a guard/test mirroring the AASA one. Keep the claimed paths in sync with APPLINK_COMPONENTS (/f/*, /m/*).",
+      "why": "Android App Link verification fetches this file unauthenticated. Today it 404s, so https links to the farm profile (/f/*) and /m/* can never open the app.",
+      "evidence": "Live GET https://app.agrent.bg/.well-known/assetlinks.json -> 404 (2026-12-09); src/app/.well-known/apple-app-site-association/route.ts; src/lib/ios/app-site-association.ts; src/lib/auth/guard.ts:396-412.",
+      "size": "S",
+      "blocksPhase": "Deep links / App Links phase (and push-tap routing only if push links ever become https)"
+    },
+    {
+      "change": "Add 'apple' to SUPPORTED_PROVIDERS in /api/auth/native/start so an Android Custom Tab can run the WEB Apple flow (APPLE_SERVICES_ID) into the same PKCE handoff. Add a device-verified note that Apple's form_post callback keeps NextAuth state/PKCE cookies inside a Custom Tab.",
+      "why": "Android has no native Apple SDK. Without this, an iOS user who created their account with Sign in with Apple (above all with a private-relay email) cannot sign in on Android. Only needed if the owner decides Android offers Apple.",
+      "evidence": "src/app/api/auth/native/start/route.ts:84-88 (closed set google|microsoft-entra-id); live provider=apple -> 400; live /api/auth/providers includes 'apple' (web flow configured); src/auth.ts:472-490; src/lib/auth/apple.ts:89,143 (audience is flow-specific).",
+      "size": "S",
+      "blocksPhase": "Auth phase (Apple button only; Google/Microsoft are unblocked)"
+    },
+    {
+      "change": "A web path where a person can request account deletion without the app. Either a signed-in control on /account (POST/DELETE /api/account/deletion with the same grace-period copy), or at minimum a public page explaining how, linked from /privacy. Keep privacy.deleteRequest ('от настройките') true.",
+      "why": "Google Play's account-deletion policy requires a web resource, declared in Data safety, in addition to in-app deletion. Today only the iOS app can call the endpoint, and the privacy notice's 'from the settings' has no web referent.",
+      "evidence": "src/app/api/account/deletion/route.ts:1-3; no *.tsx under src calls /api/account/deletion (grep); messages/bg/app.json:6342 privacy.deleteRequest.",
+      "size": "M",
+      "blocksPhase": "Play Store release / store-listing phase"
+    },
+    {
+      "change": "Update privacy notice copy for Android: collectDiagnostics ('версията на iOS' -> the phone's OS version), collectWeatherPlace (Apple Weather -> whatever Android uses), plus a line for the push token sent to Google (FCM). Both locales, same PR.",
+      "why": "Play Data safety must match the notice, and the notice currently describes only the iPhone app's processors.",
+      "evidence": "src/app/privacy/page.tsx:79-82; messages/bg/app.json:6354-6355; messages/en/app.json:6354-6355.",
+      "size": "S",
+      "blocksPhase": "Play Store release phase (and the push phase, which adds Google as a processor)"
+    },
+    {
+      "change": "Mirrored-copy pinning for Android: add tests/guards/android-mirrored-copy.json (keyed by Android file/resource) and generalise ios-mirrored-copy-is-pinned.test.ts to read both, OR decide that Android generates its bg strings for mirrored keys from messages/bg/app.json.",
+      "why": "Without it, the web can reword a string Android copies verbatim and nothing fails. iOS already pays for this with a pin file plus a weekly workflow.",
+      "evidence": "tests/guards/ios-mirrored-copy.json (13 files / 134 strings); tests/guards/ios-mirrored-copy-is-pinned.test.ts:1-140; agrent-ios .github/workflows/agri-saas-mirrored-copy.yml.",
+      "size": "S",
+      "blocksPhase": "Localisation / copy phase (first phase that ships mirrored strings, e.g. suspension and farm profile)"
+    },
+    {
+      "change": "Design tokens for Android: extend scripts/generate-tokens.mjs to also emit design/Tokens.kt (Compose Color values per theme, FULLY RESOLVED per the CASCADE, as the Swift output is), with the --check mode covering it. Alternative with no server change: Android's own generator reads design/tokens.json at a vendored commit.",
+      "why": "iOS Palette is fed from design/tokens.json via a vendored generated file. Android needs the same single source, or its colours drift, including the «Слънце» light+high-contrast cascade trap.",
+      "evidence": "scripts/generate-tokens.mjs:3,39,186-384 (Swift emitter, CASCADE); design/tokens.json; agrent-ios ROADMAP.md:353-360 (vendoring + VendoredTokensTests).",
+      "size": "S",
+      "blocksPhase": "Design system / theming phase"
+    },
+    {
+      "change": "Rewrite docs/api-compatibility.md's 'Ship the app first' for two native clients. A contract bump waits for adoption of BOTH apps (read per platform from the usage counter), and the floor applies to both. Optionally note agrent-android in route-inventory.json's _README and the ClientHeader grammar comments.",
+      "why": "MINIMUM_SUPPORTED_CLIENT_VERSION is one number for every platform. If Android lags iOS, a floor raise timed on iOS adoption cuts Android off with a 426.",
+      "evidence": "docs/api-compatibility.md:118-160; src/lib/api/contract-version.ts:32,95; src/lib/observability/usage-counter.ts:70.",
+      "size": "XS",
+      "blocksPhase": "Hardening before the first Play release (it is a process gate, not a code dependency)"
+    },
+    {
+      "change": "OPTIONAL: a server weather endpoint (WeatherKit REST proxy or Open-Meteo pass-through) if the owner wants Android weather identical to iOS's WeatherKit data.",
+      "why": "WeatherKit has no Android SDK. Calling WeatherKit REST from the phone would need an Apple-signed JWT, and that key cannot ship in an APK.",
+      "evidence": "agrent-ios Agrent/Weather/WeatherSource.swift (WeatherKit on device); no weather route in src/generated/route-inventory.json.",
+      "size": "M",
+      "blocksPhase": "Dashboard/weather phase (only if parity with WeatherKit data is required; Open-Meteo direct needs no server change)"
+    },
+    {
+      "change": "OPTIONAL: if the owner moves the auth redirect from a custom scheme to a verified https App Link, add it to NATIVE_AUTH_REDIRECT_ALLOWLIST and make sure the path serves no web page. This is a VM .env edit plus a container recreate, not code.",
+      "why": "A custom scheme is interceptable by any app (PKCE mitigates). A verified App Link is not, and it avoids Chrome's gesture rule for custom-scheme redirects.",
+      "evidence": "src/lib/auth/native/auth-codes.ts:287-300 (prefix allowlist, no scheme restriction); live allowlist already contains bg.agrent.android://auth/callback.",
+      "size": "XS",
+      "blocksPhase": "Auth phase (only if chosen)"
+    }
+  ],
+  "androidSkeleton": {
+    "keep": [
+      "Overall package shape bg.agrent.{auth,api,journal} and the hand-rolled, dependency-light stance (no AppAuth): agrent-android README.md 'Proposed shape' mirrors the iOS slice",
+      "Pkce.kt: S256-only, 32 random bytes, Base64 URL_SAFE|NO_PADDING|NO_WRAP, with the NO_WRAP trap documented (app/src/main/java/bg/agrent/auth/Pkce.kt)",
+      "One Gradle value for the redirect scheme feeding the manifest placeholder and BuildConfig (app/build.gradle.kts:20-27), and Config.kt's 'three places must agree' docblock",
+      "Manifest callback intent-filter (VIEW/BROWSABLE, scheme+host 'auth') on a singleTask MainActivity with onNewIntent handling (AndroidManifest.xml; MainActivity.kt)",
+      "Custom Tabs, not a WebView (androidx.browser), as the counterpart of ASWebAuthenticationSession",
+      "ApiClient's single-flight refresh behind a Mutex, the re-read-before-spending check, and the 409 nested `error.details.currentVersion` reader (ApiClient.kt:124-131, 134-163)",
+      "Idempotency-Key minted by the caller and reused across retries; If-Match as bare digits (ApiClient.kt:66-77; JournalApi.kt:26-35). Behaviour should move to iOS's per-draft rule, but the principle stays",
+      "JournalPage decoding `rows`/`nextCursor` (not items), with the 'read the wire, not the use-case' lesson (Models.kt:57-69)",
+      "Docs as a record: README 'Known traps' (recreate not restart, two controls, guard pinning the wrong helper) and docs/first-build.md's SDK layout notes (cmdline-tools/latest, sdkmanager --licenses obsolete)",
+      "Gradle wrapper committed; gradle.properties comments (useAndroidX, -Xmx4g)"
+    ],
+    "rewrite": [
+      "ApiClient transport: HttpURLConnection -> OkHttp with ONE interceptor chain (ClientHeader stamp, bearer, Retry-After) and a JVM test that no request bypasses it. Today there are three separate HttpURLConnection call sites (AuthClient.exchange, ApiClient.send, ApiClient.refresh), and none stamps headers",
+      "Refresh failure policy: ApiClient.kt:151-154 calls store.clear() on ANY status >=400, so a 429 (LOGIN_LIMIT), a 5xx or a proxy hiccup signs the farmer out. Clear only on 401 invalid_grant, as iOS does (APIClient.swift:1328). Add iOS's compare-and-set commit guard (APIClient.swift:1330-1340)",
+      "Token expiry: AuthClient.kt:92 and ApiClient.kt:159 hard-code +10 min. Read expiresIn (900) and refreshExpiresAt from the response",
+      "PKCE verifier lifetime: AuthClient.kt:29 holds `pending` in memory only. singleTask does NOT survive PROCESS DEATH while Chrome is in front, which happens on low-RAM phones. Persist the verifier (encrypted, ~10 min TTL matching the handoff cookie) and restore it in complete()",
+      "TokenStore: androidx.security EncryptedSharedPreferences (security-crypto 1.1.0-alpha06; the line is deprecated, 1.1.0 final is deprecated APIs) -> Keystore-backed AES-GCM (or Tink) over DataStore/plain prefs. Handle a Keystore key loss after a backup restore or device transfer by treating it as signed-out, never a crash",
+      "Manifest: no android:allowBackup / dataExtractionRules, so Auto Backup defaults ON and would copy the token store and any cache to Google Drive (and a restore yields undecryptable prefs). Set allowBackup=false or exclude everything, as the 'nothing personal on disk outside ResponseCache' rule requires",
+      "Tenant: Config.TENANT_SLUG = \"agrent\" (Config.kt:25) used by JournalApi.kt:9. Replace with an ActiveFarm resolved from /api/auth/me memberships or /api/me/farms (iOS Agrent/Core/ActiveFarm.swift, API/FarmPath.swift) plus a farm switcher",
+      "Models.kt LogEntryType: strict enum with a phantom OTHER (Models.kt:9,20), missing SEEDING, TRANSPLANTING, IRRIGATION, LAB_TEST, GRAZING (server prisma/schema/enums.prisma:818-829). One unknown value fails the whole list decode, the exact bug iOS's LenientEnum exists for, and creating OTHER is a 400. Use a lenient serializer with an UNKNOWN that is read and never written",
+      "Auth state machine: the skeleton has signedIn true/false only. Port iOS AuthClient.State (termsPending, accessKeyRequired, codeRequired, deletionPending, suspended, failed) and the provider choice (Google / Microsoft, optionally Apple via Custom Tab)",
+      "MainActivity.handleCallback ignores complete()'s Result, and JournalViewModel.refreshSignInState() is never called, so after a successful sign-in the screen stays on «Вход» and a failure is silent",
+      "Sign-out: AuthClient.signOut only clears prefs (AuthClient.kt:97). Must POST /api/auth/native/revoke, then run a SessionReset equivalent that clears every per-user singleton, cache and outbox scoping",
+      "Error text: VMs surface raw it.message (JournalViewModel.kt:34,48), often English JSON. Route everything through a UserMessage equivalent (Cyrillic, ends with a full stop) and use the server's localised `message` where the contract provides one",
+      "Dates: JournalScreen.kt:62 shows occurredAt.take(10). Replace with a BgDate equivalent formatting in Europe/Sofia",
+      "Theme: MaterialTheme defaults with an empty themes.xml. Replace with a Palette fed from agri-saas design/tokens.json (light / dark / «Слънце»)",
+      "UI structure: a single JournalScreen with a remember{}-constructed ViewModel (not a ViewModelProvider). Rebuild around a NavHost / bottom tabs with AppSurface suffixes, and proper ViewModel factories or DI",
+      "Build files: move to a version catalog (libs.versions.toml), then bump AGP/Kotlin/Compose/Gradle (see toolchainNotes). Add R8 rules for kotlinx.serialization, release signing config via an uncommitted keystore.properties, and build types for debug / internal (Sentry DSN) / release"
+    ],
+    "staleVsIos": [
+      "No ClientHeader: iOS stamps every request with X-Agrent-Client and x-agrent-client-version=3 (Agrent/API/ClientHeader.swift); the skeleton sends neither, so it is invisible to the usage counter and can never be retired by the 426 floor",
+      "No NoURLCache / ResponseCache split: iOS turns URLCache off app-wide (Core/NoURLCache.swift, owner 2026-10-01) and persists only ResponseCache keyed by user+farm. Android equivalents: no OkHttp Cache, Coil/image disk cache scoped or off for farm photos, MapLibre/Maps tile cache considered, and an explicit ResponseCache",
+      "No offline outbox: iOS has OutboxStore, PendingOperations, IdempotentRetry, OutboxBanner and WriteOutcome (Agrent/Core/*). The skeleton writes online-only and mints a new Idempotency-Key per tap",
+      "No SessionReset: iOS Auth/SessionReset.swift plus a test that fails on an unaccounted `static let shared` singleton",
+      "No Sentry: iOS CrashReporting.swift (#494) has a strict scrub; the skeleton has no crash reporting",
+      "No push, no FeatureFlags (Core/FeatureFlags.swift), no LiveUpdates/SSE, no PushLink routing, no deep links",
+      "No terms / access-key / MFA-code / suspension / deletion-pending handling (Auth/*View.swift) and no Apple sign-in path",
+      "No RouteContract test or vendored route snapshot (agrent-ios Tests/Contract/*, scripts/refresh-agri-saas-routes.sh) and no mirrored-copy check",
+      "Journal model is from 2026-09: iOS now models treatments/activities, corrections, campaign diary, field operations, photos and cursor paging (Agrent/Journal, API/TreatmentAPI.swift, ActivityAPI.swift ...). The skeleton only lists and creates a bare LogEntry",
+      "No design tokens / Palette / A11y.Spoken equivalent; iOS has VendoredTokensTests and accessibility tests (Tests/AccessibilityTests.swift)",
+      "No synthetic-fixture UI seam (iOS UITestSeam/FixtureURLProtocol under #if DEBUG, scripts/a11y-shots.sh). Android needs a debug-only fixture Interceptor kept out of release by build type, plus a test",
+      "README claims 'bearer reaches roughly 284 of 353 API routes' and that Android needs 'no server change': both stale (the inventory is now 507 live routes; push, assetlinks, deletion and Apple need server work)",
+      "applicationId 'bg.agrent' vs scheme 'bg.agrent.android' vs iOS bundle 'bg.agrent.app': the Play applicationId is permanent once published and has not been decided"
+    ],
+    "toolchainNotes": [
+      "Container today: openjdk 21.0.13 is installed (java -version), with JAVA_TOOL_OPTIONS pointing at the proxy truststore. NO Android SDK: ~/Android is absent and ANDROID_HOME is unset. Without an SDK (platforms;android-36, build-tools, platform-tools) only pure-JVM modules can build. The skeleton's single :app module cannot assemble here. Plan either a pure-Kotlin :core module (models, contract tests, header and refresh logic) that runs on plain JDK in this container and CI, or provision the SDK in the environment setup script (an owner-approved change).",
+      "Pinned versions are from 2024-10 / 2026-09: AGP 8.7.2, Kotlin 2.0.21 (kotlin-android + compose + serialization plugins), compose-bom 2024.10.01, Gradle 8.10.2, activity-compose 1.9.3, lifecycle 2.8.7, browser 1.8.0, security-crypto 1.1.0-alpha06, kotlinx-serialization 1.7.3, coroutines 1.9.0, JDK 17 target.",
+      "Latest as fetched 2026-12-09 from Google Maven / Maven Central / services.gradle.org: AGP 9.5.3 stable (9.6.0-alpha08 preview), Kotlin 2.5.0, compose-bom 2026.12.00, Gradle 9.9.3, androidx.browser 1.10.0, security-crypto 1.1.0 (deprecated line), okhttp 5.5.1, firebase-messaging 26.0.3. AGP 9 removes the need for the separate org.jetbrains.kotlin.android plugin (built-in Kotlin) and requires Gradle 9.x: bump AGP, Gradle and Kotlin together in one PR and re-run a build on a machine with an SDK.",
+      "Google Play target-API rule: new apps and updates must target the API level released the previous year (API 35 from 2025-08-31, API 36 from 2026-08-31, per Play policy; re-check the date in Play Console). Today's targetSdk/compileSdk 35 would not be accepted for a new app. Target 36 brings enforced edge-to-edge and predictive back.",
+      "minSdk 26 is still defensible (java.time without desugaring). The POST_NOTIFICATIONS runtime permission (33+) and the Photo Picker backport matter for parity features.",
+      "CI: unlike iOS (macOS-only XCTest), Android JVM unit tests and Robolectric run on ubuntu-latest, so the route-contract, header-stamp, lenient-decoding and token-rotation tests can gate every PR. Instrumented and Compose UI tests need an emulator (a reactivecircus/android-emulator-runner-style job) and are heavier.",
+      "Release: Play App Signing means two certificate fingerprints (upload key and app signing key), and both belong in assetlinks.json. The upload keystore must stay uncommitted (.gitignore already excludes *.jks and keystore.properties). R8 is on for release and needs kotlinx.serialization keep rules plus a Sentry mapping upload.",
+      "Memory: the iOS rule 'one xcodebuild at a time' has a Gradle analogue. org.gradle.jvmargs=-Xmx4g is set; on this container, keep one Gradle daemon and --no-parallel if memory is tight."
+    ]
+  },
+  "traps": [
+    {
+      "trap": "Refresh-token reuse revokes the family AND the session; only a 120 s grace with an unspent successor absorbs a lost response.",
+      "evidence": "src/lib/auth/native/refresh-tokens.ts:72 (REFRESH_REPLAY_GRACE_SECONDS=120), :243-262 (consumed -> reissueWithinGrace or revokeFamily + revokeSessionRow), :300-312 (lost atomic claim also revokes).",
+      "androidImplication": "Exactly one refresher per process (Mutex). Persist the new pair in a single atomic commit before releasing the lock. Never refresh from two processes (e.g. a WorkManager job in a :remote process) or from two coroutines without the lock. A crash between receiving and persisting is survivable only inside 120 s."
+    },
+    {
+      "trap": "Clearing tokens on any refresh failure signs the farmer out on a 429 or a 5xx.",
+      "evidence": "agrent-android ApiClient.kt:151-154 (store.clear() on status >= 400); the server refresh route uses LOGIN_LIMIT (token/refresh/route.ts:123) and answers 401 invalid_grant for real refusals (:34-36); iOS invalidatesToken == 401 (APIClient.swift:1328).",
+      "androidImplication": "Only a 401 from /api/auth/token/refresh ends the session. Anything else keeps the pair and surfaces 'try later'."
+    },
+    {
+      "trap": "singleTask keeps the activity, not the process. The PKCE verifier in memory is lost if Android kills the app while Chrome is in front.",
+      "evidence": "agrent-android AuthClient.kt:29 (private var pending) and MainActivity.kt docblock relying on singleTask.",
+      "androidImplication": "Persist the in-flight verifier (encrypted, ≤10 min, matching HANDOFF_COOKIE_MAX_AGE_SECONDS at auth-codes.ts:50) and test the cold-start callback path (process death -> callback intent -> exchange)."
+    },
+    {
+      "trap": "Strict enums wipe whole lists. The skeleton's LogEntryType has 6 cases (one phantom) against the server's 10.",
+      "evidence": "agrent-android Models.kt:9; agri-saas prisma/schema/enums.prisma:818-829; agrent-ios Agrent/Core/LenientEnum.swift docblock.",
+      "androidImplication": "Every wire enum goes through a lenient serializer (unknown/null -> UNKNOWN, never written back). Add a test decoding a list that contains an unknown value."
+    },
+    {
+      "trap": "Env var changes on the VM need a container RECREATE; Watchtower and docker restart reuse the old config.",
+      "evidence": "agri-saas CLAUDE.md 'A NEW ENV VAR NEEDS A CONTAINER RECREATE'; agrent-android README 'Known traps' 1.",
+      "androidImplication": "Any allowlist, FCM or assetlinks configuration change must be verified on the LIVE endpoint with a positive and a negative control, never assumed from the .env file."
+    },
+    {
+      "trap": "A single positive check cannot tell 'enforcing' from 'disabled'.",
+      "evidence": "agrent-android README table (android 307, evil 400); re-verified live 2026-12-09.",
+      "androidImplication": "Every Android-facing server toggle (allowlist, Apple provider, assetlinks, FCM) is verified with an allowed AND a refused probe."
+    },
+    {
+      "trap": "Auto Backup is on by default and would ship tokens and caches to Google Drive; a restore then meets a Keystore key that no longer exists.",
+      "evidence": "agrent-android AndroidManifest.xml has no allowBackup/dataExtractionRules; TokenStore.kt uses a Keystore MasterKey.",
+      "androidImplication": "Disable backup (or exclude everything). Treat an undecryptable store as signed-out. Add a test or lint check that the manifest sets it."
+    },
+    {
+      "trap": "Image and tile libraries add disk caches by default, a second 'door' like iOS's URLCache/Cache.db finding.",
+      "evidence": "agrent-ios Agrent/Core/NoURLCache.swift (owner 2026-10-01: one app-wide rule; three doors closed).",
+      "androidImplication": "No OkHttp Cache. Configure Coil/Glide disk caching off (or scoped and cleared at sign-out) for farm photos and avatars. Decide MapLibre's ambient tile cache explicitly. ResponseCache is the only on-disk response store, keyed user+farm. Messaging and admin data never touch disk."
+    },
+    {
+      "trap": "Feature flags are per user, not per platform; the empty map is the kill switch.",
+      "evidence": "src/app/api/auth/me/route.ts:230,395 (resolveFlags); agrent-ios Agrent/Core/FeatureFlags.swift docblock.",
+      "androidImplication": "No local defaults. {} means everything off. Never persist flags. Flag-gated features Android ships go live for the cohort on Android the moment they exist."
+    },
+    {
+      "trap": "Server error messages are localised from the session's uiLanguage claim, NOT Accept-Language.",
+      "evidence": "src/lib/i18n/request-locale.ts:1-50 (owner ruling #1677; fallback bg).",
+      "androidImplication": "Do not rely on Accept-Language. Map codes to UserMessage text where the contract says so. The server `message` is Bulgarian for a bg user."
+    },
+    {
+      "trap": "426 is the only signal that an installed build is retired, and it only reaches a build that declares its contract.",
+      "evidence": "src/middleware.ts:290-308; src/lib/api/contract-version.ts (absent or unparseable header = served).",
+      "androidImplication": "Always send x-agrent-client-version as a positive Int constant. Handle 426 with an update prompt linking the Play listing; the outbox must stop on it, not retry."
+    },
+    {
+      "trap": "MINIMUM_SUPPORTED_CLIENT_VERSION is shared by iOS and Android.",
+      "evidence": "src/lib/api/contract-version.ts:95; docs/api-compatibility.md:118-160.",
+      "androidImplication": "Android's contractVersion must keep pace with iOS, or a floor raise timed on iOS adoption will 426 Android users. Track per-platform adoption with the usage counter."
+    },
+    {
+      "trap": "Chrome may refuse to hand a server-side redirect to a custom scheme without a user gesture (for example a silent Google re-auth with no tap).",
+      "evidence": "Design property of Custom Tabs/Chrome intent handling. The server ends with NextResponse.redirect(bg.agrent.android://auth/callback?code=…) (complete/route.ts:172-177); not yet device-verified (agrent-android README 'on a device: not yet run').",
+      "androidImplication": "Device-test the silent path (account already signed into Chrome, consent given). Fallback options: an https App Link redirect (allowlist plus assetlinks), or a 'continue to app' landing page. Record the result in PARITY."
+    },
+    {
+      "trap": "HEIC/HEIF is not an accepted upload MIME.",
+      "evidence": "src/lib/storage/index.ts:374-388; agrent-ios Documents/DocumentUploads.swift:21, Account/AccountPicture.swift:12.",
+      "androidImplication": "Transcode Photo Picker and camera output to JPEG/WebP before upload."
+    },
+    {
+      "trap": "Bottom-tab order roams across devices and is validated for shape only.",
+      "evidence": "src/lib/account/bottom-tabs.ts:8-35; agrent-ios Agrent/Tabs/AppSurface.swift.",
+      "androidImplication": "Use iOS's suffix strings exactly. Never write an Android-only id. Resolve against reachable surfaces on every render."
+    },
+    {
+      "trap": "The push device token belongs to one person at a time; the server hands it over by deleting other users' rows on register.",
+      "evidence": "src/app-layer/usecases/push-subscription.ts:99-113 (agrent-ios #678).",
+      "androidImplication": "The FCM transport must copy this handover for ANDROID tokens. The app must re-register after every sign-in and unregister on Изход before revoking."
+    },
+    {
+      "trap": "Payment routing is forbidden on native.",
+      "evidence": "src/lib/openapi/paths/helpers.ts:337; billing-audit.paths.ts:79,149; app-layer/usecases/modules.ts:140-160.",
+      "androidImplication": "PAST_DUE_RESTRICTED and MODULE_DISABLED reason 'plan' are statements only, with no link to the billing portal (Play payments policy). Wording differs by reason."
+    },
+    {
+      "trap": "Outward-facing writes ship unfired; fixtures are synthetic; the repo is public.",
+      "evidence": "agrent-ios CLAUDE.md House rules; agrent-android has a public GitHub remote (RodnaPamet/agrent-android).",
+      "androidImplication": "No real names, geometry, emails or national IDs in fixtures. No dev, CI or screenshot run may send a message, open a thread or create a listing in production. No token- or JWT-shaped strings anywhere."
+    }
+  ],
+  "openQuestions": [
+    {
+      "question": "Should Android offer Sign in with Apple?",
+      "why": "Play does not require it. But iOS users who signed up with Apple, especially with Hide-My-Email, have no other way into their account, and offering it needs a server change plus a device check.",
+      "options": [
+        "No Apple on Android (Google + Microsoft only)",
+        "Apple via Custom Tab web flow (add 'apple' to native/start SUPPORTED_PROVIDERS)",
+        "Defer; show a Bulgarian explanation pointing Apple-only users to iPhone or web"
+      ],
+      "recommended": "Apple via Custom Tab web flow: the server already has the web Apple provider live, so it is a one-line server change and keeps every iOS account reachable"
+    },
+    {
+      "question": "What is the permanent Play applicationId, and should the auth redirect be a custom scheme or a verified https App Link?",
+      "why": "applicationId cannot change after publishing. The skeleton uses applicationId 'bg.agrent' with scheme 'bg.agrent.android' (already on the live allowlist), while iOS is 'bg.agrent.app'.",
+      "options": [
+        "applicationId bg.agrent.app + scheme bg.agrent.android (allowlist already live)",
+        "applicationId bg.agrent + scheme bg.agrent.android (as skeleton)",
+        "https App Link redirect (allowlist edit + assetlinks)"
+      ],
+      "recommended": "applicationId bg.agrent.app, matching iOS, and keep the live custom scheme bg.agrent.android://auth/callback; revisit the App Link only if device testing hits Chrome's gesture rule"
+    },
+    {
+      "question": "Push transport for Android: FCM (Google Play Services), or also something for de-Googled devices?",
+      "why": "It decides the size of the server change (FCM HTTP v1 sender, service-account secret) and the Data safety declaration.",
+      "options": [
+        "FCM only",
+        "FCM + UnifiedPush fallback",
+        "No push in v1 (in-app notifications list + SSE only)"
+      ],
+      "recommended": "FCM only, built server-side before the Android push phase"
+    },
+    {
+      "question": "Base map and weather source on Android?",
+      "why": "iOS uses MapKit and on-device WeatherKit, and neither exists on Android. The choice changes cost, privacy copy and possibly the server.",
+      "options": [
+        "Google Maps SDK + Open-Meteo direct",
+        "MapLibre (server basemap/tile proxies) + Open-Meteo direct",
+        "Google Maps SDK + server WeatherKit proxy (new endpoint)"
+      ],
+      "recommended": "Google Maps SDK (closest analogue to MapKit, free for mobile dynamic maps) + Open-Meteo direct (already named in the privacy notice), no new server endpoint"
+    },
+    {
+      "question": "How does Android consume the OpenAPI contract?",
+      "why": "The 11 MB, 3.1 spec can be code-generated, but iOS deliberately hand-writes lenient models, and strict generated enums reproduce the list-wipe bug.",
+      "options": [
+        "Hand-written lenient models + JVM contract test against a vendored spec (mirror iOS)",
+        "Full openapi-generator Kotlin client",
+        "Generate enums/paths only, hand-write models"
+      ],
+      "recommended": "Hand-written lenient models + JVM contract test against a vendored sha-stamped spec and route snapshot"
+    },
+    {
+      "question": "Mirrored Bulgarian copy: pin it like iOS, or generate Android strings from agri-saas messages?",
+      "why": "A server-side guard change is needed either way, and the choice sets how drift is prevented.",
+      "options": [
+        "android-mirrored-copy.json pin file + weekly Android workflow",
+        "Generate values-bg/strings.xml for mirrored keys from messages/bg/app.json at sync",
+        "Copy iOS's Swift literals by hand with no pin"
+      ],
+      "recommended": "Generate from messages/bg/app.json at a vendored commit with a hash check, plus a pin file for the web guard"
+    },
+    {
+      "question": "Release channel and cadence: mirror 'every merge uploads to TestFlight' with 'every merge uploads to Play internal testing'?",
+      "why": "The iOS owner ruling (2026-11-20) is 'always upload to test flight after a pr'. The Android equivalent needs a Play service account and an upload key, and the first Play upload must be manual.",
+      "options": [
+        "Every merge to master -> Play internal track automatically",
+        "Manual internal releases",
+        "Firebase App Distribution for testers"
+      ],
+      "recommended": "Every merge -> Play internal testing track via a CI job, once the owner has created the Play Console app and service account"
+    },
+    {
+      "question": "Who builds the server changes (FCM, assetlinks, deletion page, privacy copy, Apple provider), and when?",
+      "why": "Android push and App Links are blocked until agri-saas ships them, and agri-saas has its own review and deploy rules (recreate containers, app-first sequencing).",
+      "options": [
+        "Front-load all server work in Phase 0",
+        "Ship each server change one phase ahead of the Android phase that needs it",
+        "Defer push/App Links to after first Play release"
+      ],
+      "recommended": "Ship each server change one phase ahead of its Android consumer (server first for additive endpoints, verified live with two controls)"
+    },
+    {
+      "question": "Is the Android contract version coupled to iOS's (one shared floor), or should the server get per-platform floors?",
+      "why": "A single MINIMUM_SUPPORTED_CLIENT_VERSION means the slower app gates every contract retirement.",
+      "options": [
+        "Keep one floor and keep Android at iOS's contract version",
+        "Per-platform floor (server change keyed on X-Agrent-Client)"
+      ],
+      "recommended": "Keep one floor; Android's contractVersion moves in lockstep with iOS, and docs/api-compatibility.md says so"
+    },
+    {
+      "question": "Can this environment get an Android SDK, or is development here JVM-only?",
+      "why": "The container has JDK 21 but no SDK, so :app cannot assemble here and only pure-JVM modules can be tested.",
+      "options": [
+        "Provision the SDK via the environment setup script (owner approval)",
+        "Structure a pure-Kotlin :core module tested here, with APK builds only on CI or the owner's machine",
+        "Both"
+      ],
+      "recommended": "Both: a :core JVM module for contract, auth and decoding logic now, and SDK provisioning via setup script once approved"
+    },
+    {
+      "question": "Google Play payments: keep iOS's no-routing posture, or use the EEA alternative-billing / external-offers programmes?",
+      "why": "Bulgaria is in the EEA and DMA programmes exist on Play, but the server deliberately names no payment remedy for native clients.",
+      "options": [
+        "Mirror iOS: no payment routing at all",
+        "Enrol in EEA external offers and link the billing portal on Android only"
+      ],
+      "recommended": "Mirror iOS: no payment routing"
+    }
+  ]
+}

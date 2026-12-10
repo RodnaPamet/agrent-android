@@ -1,0 +1,3638 @@
+{
+ "angle": "Foundations-first spine (proposal A) reordered for early field value (proposal B), run with iOS-replay discipline (proposal C): a parallel agri-saas track, guards and seams before screens, a real-data journal at the end of identity, then the field core and push, then the rest of iOS by area.",
+ "thesis": "Android reaches parity fastest by paying once for what iOS learned the hard way - stamped transport, lenient decoding, route parity, a debug-only fixture seam, a durable outbox and one-process token refresh - and then spending its first feature budget where farmers work: the journal, treatments, tasks and push, on the real map. Server changes run in their own track so Android never waits on agri-saas, and every phase ends in an owner device script.",
+ "phases": [
+  {
+   "id": "P0",
+   "title": "Toolchain, repository reset and Play distribution",
+   "goal": "Turn the 718-line 2026-09-20 skeleton into a building, guarded, signed app that reaches the owner's phone from every merge.",
+   "whyNow": "Every later subphase depends on CI, guards and automatic store upload. Starting the Play closed-test clock now takes the 12-testers/14-days rule for new personal accounts off the critical path.",
+   "subphases": [
+    {
+     "id": "P0.1",
+     "title": "Repository reset: Gradle catalogue, modules, identity",
+     "scope": "Version catalogue; modules :app and :core (pure JVM, no Android imports; holds wire types, geometry, BgDate and UserMessage logic later); applicationId bg.agrent.android; the URL scheme and the auth redirect bg.agrent.android://auth/callback declared once in Gradle and read by both manifest placeholder and code; minSdk/targetSdk per the open question; Kotlin warnings-as-errors; empty lint baseline; locales_config bg; allowBackup=false plus dataExtractionRules; setRecentsScreenshotEnabled(false) hook in place. Tests: a JVM test proving :core has no android.* imports (positive control: a fixture file that does); a test reading the merged manifest scheme against the Gradle value.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P0.2",
+     "title": "CI pipeline and guard framework",
+     "scope": "scripts/check.sh equivalent (assembleDebug, unit tests, lint, detekt, warnings gate printing 'source warnings: 0 / 0 allowed'); GitHub Actions jobs Build/Test/Guards mirroring iOS ci.yml; a source-reading guard harness (Konsist or a small Kotlin scanner) where every guard ships with a positive control fixture; first guards ported: credentials (no token/JWT-shaped strings), colours (Palette only, inert until P3), dates (BgDate only), interpunct (MetaSeparator), test-target completeness. Tests: each guard's positive control fails when the control file is removed.",
+     "inventoryFeatures": [
+      "House CI guards ported to Android (Lint, Detekt, Konsist, workflow steps)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P0.3",
+     "title": "Signing, versioning and automatic Play upload",
+     "scope": "Play App Signing with an upload key held as a CI secret; versionCode = run_number*100 + run_attempt; versionName major.minor tied to the X-Agrent-Client value; play-upload.py with --self-test (dry run against a fake edits API); a workflow that uploads to the internal track on push to master touching app/** or build files, plus manual dispatch; closed-test track created and testers invited so the 14-day clock starts. Upload-key and app-signing SHA-256 fingerprints recorded for assetlinks (P1.2). Tests: play-upload self-test in CI; a guard that the workflow path filter matches the module layout.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P0.4",
+     "title": "House documents and parity ledger",
+     "scope": "CLAUDE.md for agrent-android (house rules from iOS adapted: DEVELOPER commands, guards table, workflow); PARITY.md ledger with columns iOS phase, iOS PR range, Android subphase, status, deviation and ruling date; ROADMAP.md; the compression rule (latest owner ruling wins, never reproduce an iOS defect fixed later); scripts/ios-rediff.sh listing agrent-ios commits since the last recorded parity sync for the weekly re-diff. Tests: a guard that every PARITY.md row names an existing subphase id.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    },
+    {
+     "id": "P0.5",
+     "title": "P0 hardening",
+     "scope": "Prove the pipeline end to end on hardware and in a device lab.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P0.5",
+    "focus": [
+     "Owner device script: install from the internal track, open, see the version string, uninstall, reinstall from the next merge",
+     "Firebase Test Lab smoke lane (robo test, API 26/30/35) wired as a non-blocking nightly job",
+     "Every guard's positive control proven red then green",
+     "Closed-test track live with testers enrolled; record the start date in ROADMAP.md"
+    ]
+   },
+   "exitCriteria": [
+    "A merge to master produces an internal-track build without human action",
+    "check.sh passes with 0 warnings",
+    "Guards job runs every ported guard with positive controls",
+    "Closed-test clock started (date recorded)"
+   ],
+   "deviceMilestone": "The owner installs build N from the Play internal track and then receives build N+1 automatically after the next merge.",
+   "dependsOn": []
+  },
+  {
+   "id": "P1",
+   "title": "Server and web track (agri-saas, in parallel)",
+   "goal": "Land every agri-saas change Android needs, each live and verified in production before the Android subphase that calls it.",
+   "whyNow": "FCM transport is the only L-sized server change and sits on the push critical path; the web account-deletion path and privacy copy gate the Play listing; the PWA manifest id must be pinned before Android and the PWA coexist. Running this track from day one keeps Android from waiting.",
+   "subphases": [
+    {
+     "id": "P1.1",
+     "title": "Contract documents and mirrored artefacts",
+     "scope": "Rewrite docs/api-compatibility.md for two native clients (iOS and Android share the 426 gate and contract number); add a Kotlin emitter to scripts/generate-tokens.mjs reusing CASCADE so «Слънце» resolves from LIGHT; generalise the iOS mirrored-copy guard into android-mirrored-copy.json so server Bulgarian strings Android repeats are held in both directions. Run npm run verify:changed and npm run pr:gate before merge.",
+     "inventoryFeatures": [],
+     "serverDeps": [
+      "agri-saas: Kotlin token emitter",
+      "agri-saas: android-mirrored-copy.json guard",
+      "agri-saas: api-compatibility.md rewrite"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P1.2",
+     "title": "Auth and link additions",
+     "scope": "add prompt=select_account for native starts only if P4.1 shows the browser cannot be made ephemeral; serve /.well-known/assetlinks.json with both fingerprints from P0.3 and add the PUBLIC_PATH_EXACT entry (an Edge-severed route is the repo's recurring defect, so add the HTTP-level test that crosses middleware).",
+     "inventoryFeatures": [],
+     "serverDeps": [
+      "agri-saas: assetlinks.json route",
+      "agri-saas: prompt=select_account (conditional)"
+     ],
+     "size": "S"
+    },
+    {
+     "id": "P1.3",
+     "title": "FCM schema and registration contract",
+     "scope": "Additive migration PushPlatform.ANDROID with a shape CHECK and a partial unique index on the FCM token; registration schema arm {platform:'ANDROID', fcmToken}; spec regenerated; route inventory updated. Additive, so no rollback inverse is owed; state that in the PR.",
+     "inventoryFeatures": [],
+     "serverDeps": [
+      "agri-saas: FCM schema + registration arm"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P1.4",
+     "title": "FCM sender and person push",
+     "scope": "FCM HTTP v1 sender beside APNs; service-account secret added to /opt/agrent/.env followed by docker compose up -d app worker (Watchtower never re-reads env_file); token handover so one token belongs to one person; person-push-send and tenant push both reach ANDROID rows; resolveDelivery counts Android devices. Verified with a real token from the owner's device, names-only env probes, nothing echoed.",
+     "inventoryFeatures": [],
+     "serverDeps": [
+      "agri-saas: FCM HTTP v1 sender + handover + person-push"
+     ],
+     "size": "L"
+    },
+    {
+     "id": "P1.5",
+     "title": "Play compliance on the web",
+     "scope": "A web account-deletion path reachable without the app (Play requirement), built on the existing deletion usecase; privacy notice gains Android copy (OS version, weather source, FCM token) in both locales; the «от настройките» sentences about export and deletion corrected to what each client actually offers (export stays on the web).",
+     "inventoryFeatures": [],
+     "serverDeps": [
+      "agri-saas: web account deletion path",
+      "agri-saas: privacy notice Android copy"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P1.6",
+     "title": "PWA coexistence and baseline measurements",
+     "scope": "Pin the web manifest id to '/tenants' (start_url is the install identity today, so a later start_url change would orphan installs); file agri-saas issues for the Android PWA blind spots (cross-session eviction detector disabled on Android; Background Sync registered only at enqueue and lastChance ignored); re-measure VAPID and WEB push rows; run a real-device PWA baseline probe on the owner's Android phone; measure the non-GMS share of Android web sessions from user agents. related_applications and self-unsubscribe wait for P18.3.",
+     "inventoryFeatures": [],
+     "serverDeps": [
+      "agri-saas: manifest id pin",
+      "agri-saas: PWA blind-spot issues",
+      "agri-saas: VAPID re-measure"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P1.7",
+     "title": "Conditional server work",
+     "scope": "Only if the open questions rule for them: server weather endpoint (replacing a client-side Open-Meteo call), Google Drive connect accepting client 'android', per-platform minimum-version floor in the 426 gate, https App Link auth redirect. Verify the /knowledge/soil-guide MECHANISATOR answer regardless.",
+     "inventoryFeatures": [],
+     "serverDeps": [
+      "agri-saas: weather endpoint (conditional)",
+      "agri-saas: Drive connect client android",
+      "agri-saas: soil-guide mechanisator check"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P1.8",
+     "title": "P1 hardening",
+     "scope": "Production verification of each change.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P1.8",
+    "focus": [
+     "Each route probed live on app.agrent.bg (assetlinks served with both fingerprints, registration accepts ANDROID)",
+     "Env var presence checked with the names-only printenv probe after a container recreate",
+     "No PR closed an issue it only partly addressed (closing-keyword and skip-ci traps checked in commits and bodies)",
+     "Route inventory and openapi.json regenerated and committed; agrent-android's vendored route list refreshed"
+    ]
+   },
+   "exitCriteria": [
+    "Every serverWork row needed before P10 is merged and live",
+    "PWA manifest id pinned and baseline recorded",
+    "Open conditional items either merged or ruled out in ROADMAP.md"
+   ],
+   "deviceMilestone": "The owner's phone receives a test FCM notification sent by the production worker to a token registered by a debug build.",
+   "dependsOn": []
+  },
+  {
+   "id": "P2",
+   "title": "Network core and wire types",
+   "goal": "A single OkHttp transport that stamps every request, never caches to disk, maps every error to Bulgarian copy and decodes the server's shapes tolerantly.",
+   "whyNow": "Every screen reads through this layer; its rules (headers, no disk cache, lenient decoding, route parity) are cheapest to enforce before the first caller exists.",
+   "subphases": [
+    {
+     "id": "P2.1",
+     "title": "Transport, method family, headers, no disk cache",
+     "scope": "One OkHttpClient with cache(null); an interceptor stamping X-Agrent-Client android/<maj>.<min> and x-agrent-client-version; get/post/put/patch/delete family over kotlinx.serialization with an explicit Json configuration (ignoreUnknownKeys, explicitNulls false, coerceInputValues false). Tests: MockWebServer test asserting both headers on every method; a guard that no OkHttpClient/Retrofit instance is built outside the transport (positive control); a guard that no Cache( is constructed.",
+     "inventoryFeatures": [
+      "APIClient transport, sessions and method family",
+      "Client headers and contract version (426 gate)",
+      "NoURLCache (no HTTP disk cache)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P2.2",
+     "title": "URL building, FarmPath and path-safe logging",
+     "scope": "HttpUrl.Builder only (never string concatenation); FarmPath that prefixes /api/t/{slug}; percent-encoding parity with iOS cases; Log/LoggablePath/Trace that never prints query strings or ids that are personal. Tests: encoding table test ported from iOS cases; a guard against string-built URLs.",
+     "inventoryFeatures": [
+      "FarmPath tenant scoping",
+      "URL building and percent-encoding",
+      "Logging (Log, LoggablePath, Trace)"
+     ],
+     "serverDeps": [],
+     "size": "S"
+    },
+    {
+     "id": "P2.3",
+     "title": "Errors, Retry-After, rate-limit pause, UserMessage",
+     "scope": "Error envelope decoding ({error:{code,message}} and the 403 coded variants such as PAST_DUE_RESTRICTED as statements only); status mapping table; Retry-After seconds and HTTP-date; RateLimitGate pausing writes and reads; UserMessage in :core with Cyrillic copy ending in a full stop, mirrored-copy checked against agri-saas. Tests: one test per status and code; a guard that user-visible strings come from UserMessage (positive control).",
+     "inventoryFeatures": [
+      "Error envelope and status mapping",
+      "Retry-After parsing",
+      "Rate-limit pause (RateLimitGate / RateLimitPause)",
+      "UserMessage (Bulgarian error copy)"
+     ],
+     "serverDeps": [
+      "agri-saas: android-mirrored-copy.json guard"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P2.4",
+     "title": "Tolerant wire types",
+     "scope": "LenientEnumSerializer with UNKNOWN for every server enum; WireDecimal (BigDecimal from string or number, never Double); RecordedString, instant parsing shared with BgDate; RichText; PagedResponse with keyset cursors; GeoJSON Polygon and MultiPolygon. Tests: wire-decode against recorded synthetic fixtures for each type, including unknown enum values, decimals beyond Double precision and MultiPolygon.",
+     "inventoryFeatures": [
+      "Decoder tolerance (LenientDecodable enums, lenient /me)",
+      "WireDecimal (exact decimals on the wire and in input)",
+      "Wire strings and instants (RecordedString, BgDate.parseInstant, RichText)",
+      "PagedResponse and keyset pagination"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P2.5",
+     "title": "Route contract parity and endpoint catalogue",
+     "scope": "Vendored Tests/Contract/agri-saas-routes.txt plus scripts/refresh-agri-saas-routes.sh; RouteContractTest that walks the endpoint catalogue and asserts each built path template exists; spec-over-prose checks (the four membership statuses; the operations with no 2xx schema handled explicitly; WireDecimal used on every money route). Tests: the contract test with a positive control path that does not exist.",
+     "inventoryFeatures": [
+      "Route contract parity (RouteContractTests)",
+      "Endpoint catalogue"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P2.6",
+     "title": "Contract version honesty and the 426 gate",
+     "scope": "The contract number is declared in one constant and raised only by a test that requires every v3 shape (including MultiPolygon) to decode from fixtures; a 426 response routes to an update-required screen; verified against a local agri-saas with a raised floor before declaring done.",
+     "inventoryFeatures": [],
+     "serverDeps": [
+      "agri-saas: api-compatibility.md rewrite"
+     ],
+     "size": "S"
+    },
+    {
+     "id": "P2.7",
+     "title": "P2 hardening",
+     "scope": "Prove the transport rules hold under failure.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P2.7",
+    "focus": [
+     "Unstamped-request test and its positive control",
+     "No token-shaped strings in fixtures (guard run over test resources)",
+     "Fixture refresh: every fixture synthetic and reviewed",
+     "426 and 429 exercised against a local agri-saas, recorded in PARITY.md as verified (iOS still lists both as unverified)"
+    ]
+   },
+   "exitCriteria": [
+    "Every request in tests carries both headers",
+    "RouteContractTest green against the current inventory",
+    "Contract version constant guarded by the decode test"
+   ],
+   "deviceMilestone": "A debug build shows a diagnostics line with the decoded /api/livez result and the client header it sent.",
+   "dependsOn": [
+    "P0"
+   ]
+  },
+  {
+   "id": "P3",
+   "title": "Design system, Bulgarian text and test seams",
+   "goal": "The visual and textual vocabulary every screen uses, plus the debug-only fixture seam and screenshot harness that make every later screen testable without production.",
+   "whyNow": "Guards on colours, dates, commodity names and spoken labels only work if the primitives exist first; the fixture seam is what lets agents test screens without touching production.",
+   "subphases": [
+    {
+     "id": "P3.1",
+     "title": "Tokens, palette and themes",
+     "scope": "Tokens generated by the agri-saas Kotlin emitter and vendored with a hash check; Palette semantic roles with measured WCAG contrast; Automatic/Light/Dark plus «Слънце» high contrast resolved from LIGHT; accent not green per owner ruling. Tests: hash-check test; a contrast test over every foreground/background pair in all four themes; colour guard turned on (positive control).",
+     "inventoryFeatures": [
+      "Design tokens vendored from agri-saas, hash-checked",
+      "Palette: semantic colour roles with measured contrast",
+      "Theme picker (Автоматично / Светла / Тъмна) and «Слънце» high contrast"
+     ],
+     "serverDeps": [
+      "agri-saas: Kotlin token emitter"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P3.2",
+     "title": "Type, rows and Bulgarian text",
+     "scope": "AdaptiveRow, MetaRow, MetaSeparator, CategoryChip with font-scale reflow; Cyrillic letterforms (Bulgarian locale glyph variants), soft hyphenation, plural rules, currency words (EUR only), area units; BgDate as the only date formatter/parser in :core; CommodityName for slugs and free-text crops; A11y.Spoken vocabulary with Bulgarian-first semantics. Tests: BgDate table tests in Europe/Sofia across DST; plural table tests; guards for dates, commodity names and the interpunct; a contentDescription guard for icon-only controls.",
+     "inventoryFeatures": [
+      "Typography and accessibility-size rows (AdaptiveRow, MetaRow, MetaSeparator, CategoryChip)",
+      "Bulgarian text rendering: letterforms, soft hyphens, plurals, currency words, area units",
+      "BgDate: one formatter and parser for every date",
+      "CommodityName: Bulgarian names for commodity slugs and free-text crops",
+      "Spoken names: A11y.Spoken vocabulary and Bulgarian-first accessible rows"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P3.3",
+     "title": "State views, chrome and refusal copy",
+     "scope": "Error, empty, refusal, withheld and stale (with date) states; UserMessage/RefusalText rendering; opaque top bar and bottom bar on edge-to-edge (Android 15 enforcement); floating back/close disc in the lower left, see-through, and scroll-hidden corner chrome. Tests: Robolectric state-view tests; Roborazzi screenshots of every state in four themes at font scale 1.0 and 2.0.",
+     "inventoryFeatures": [
+      "Solid chrome: opaque top bar and tab bar",
+      "UserMessage and RefusalText: Bulgarian error and refusal copy",
+      "State views: error, empty, refusal, withheld and stale",
+      "Floating back/close disc and scroll-hidden corner chrome"
+     ],
+     "serverDeps": [
+      "agri-saas: android-mirrored-copy.json guard"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P3.4",
+     "title": "Forms, lists, create action and haptics",
+     "scope": "PageForm, FieldRow, MenuPicker, PagePicker, SearchField, ComposerField, ChoiceRow; the create action rightmost and prominent button; haptics limited to success and warning; undo toast primitive (5 s, 20 s with TalkBack on) shared by every destructive flow. Tests: behavioural tests for each primitive; a guard that haptics use only the two allowed feedback types.",
+     "inventoryFeatures": [
+      "Form and list chrome: PageForm, FieldRow, MenuPicker, PagePicker, SearchField, ComposerField, ChoiceRow",
+      "Screen create action and prominent button",
+      "Write-feedback haptics"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P3.5",
+     "title": "Debug-only fixture seam, screenshot harness, gallery",
+     "scope": "FixtureInterceptor, FixtureCatalogue and the AGRENT_UITEST_FIXTURES launch extra living only in the debug source set; release build fails if any release class references them (dex check on the release APK); Roborazzi a11y-screenshot task writing outside the repo; a debug component gallery. Network is denied in screenshot runs so no write can fire. Tests: the release-APK dex check with a positive control; one Compose UI test driven through the seam.",
+     "inventoryFeatures": [
+      "UI-test fixture seam (UITestSeam, FixtureURLProtocol, FixtureCatalogue), Debug-only",
+      "Accessibility screenshot harness (A11yShots)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P3.6",
+     "title": "Charts with scrubbing",
+     "scope": "AgrentChart wrapper (Vico underneath, never imported elsewhere) with drag scrubbing, TalkBack-readable points, axis labels through BgDate and scaling with font size (iOS ratchet #724). Tests: a guard that only the wrapper imports the chart library; screenshot tests at two font scales.",
+     "inventoryFeatures": [
+      "Chart scrubbing and axis label scaling"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P3.7",
+     "title": "P3 hardening",
+     "scope": "Accessibility and theme pass on the gallery.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P3.7",
+    "focus": [
+     "Owner device script: TalkBack walk of the gallery, font scale 200%, «Слънце» outdoors, dark mode",
+     "Accessibility Scanner run on the gallery with zero contrast findings",
+     "Every guard added in this phase proven by its positive control",
+     "Release APK checked for absence of the seam"
+    ]
+   },
+   "exitCriteria": [
+    "Gallery covers every primitive in four themes and two font scales",
+    "Colour, date, commodity, interpunct and contentDescription guards active",
+    "Fixture seam cannot reach release (verified on the built APK)"
+   ],
+   "deviceMilestone": "The owner browses the debug gallery on the phone with TalkBack on and in sunlight mode.",
+   "dependsOn": [
+    "P0"
+   ]
+  },
+  {
+   "id": "P4",
+   "title": "Identity, session and multi-farm, with a real-data journal",
+   "goal": "Sign in through the system browser, hold tokens safely, resolve /me and farms, enforce every account gate, reset cleanly on sign-out, and show the farm journal from production read-only.",
+   "whyNow": "Everything after this reads real data. Ending the phase on a real read-only journal (graft from B) proves the full stack - auth, headers, cache, decoding, Bulgarian UI - on the owner's own farm before any write path exists.",
+   "subphases": [
+    {
+     "id": "P4.1",
+     "title": "Token store and browser sign-in (Google, Entra)",
+     "scope": "Keystore AES-GCM token store (no EncryptedSharedPreferences); PKCE S256 with /api/auth/native/start, complete and exchange; Auth Tab where available, otherwise an ephemeral Custom Tab; redirect bg.agrent.android://auth/callback; session identity and refusal notices (refused session goes back to sign-in). Tests: PKCE vectors; MockWebServer exchange flow; a guard that tokens never reach logs, DataStore or SharedPreferences.",
+     "inventoryFeatures": [
+      "Sign-in screen and browser sign-in (Google, Microsoft Entra) over PKCE",
+      "Token storage, session identity and refusal notices"
+     ],
+     "serverDeps": [
+      "agri-saas: prompt=select_account (conditional)"
+     ],
+     "size": "L"
+    },
+    {
+     "id": "P4.2",
+     "title": "Single-flight refresh in one process",
+     "scope": "One Mutex-guarded refresh; only a 401 from refresh signs out; reuse beyond the 120 s grace revokes the family, so no second process may ever refresh (WorkManager runs in-process; a guard bans android:process attributes). Tests: 20 concurrent 401s produce one refresh call; refresh 401 triggers reset; network failure during refresh keeps the session.",
+     "inventoryFeatures": [
+      "Bearer auth and single-flight token refresh"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P4.3",
+     "title": "/me, flags, roles and farms",
+     "scope": "CurrentUserStore with lenient /me; feature flags memory-only from a fresh /me (offline behaviour per the open question; {} means all off); per-farm role; ActiveFarm and FarmStore with switching; multi-farm resolution. Tests: wire-decode of /me variants including unknown roles and truncated memberships; flag-off-by-default tests.",
+     "inventoryFeatures": [
+      "CurrentUser, MeAPI and CurrentUserStore (/api/auth/me)",
+      "Feature flags (memory-only, fresh /me only)",
+      "ActiveFarm, FarmStore and farm switching",
+      "Current user (/me), feature flags and per-farm role",
+      "Multi-farm resolution and switching"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P4.4",
+     "title": "Account gates and root routing",
+     "scope": "Session-state gates and root routing; access-key gate (only МЕХАНИЗАТОР enters without a key); terms acceptance; suspended account; deletion pending and restore (explicit, never silent); per-farm second factor; a credential-only (password) account gets a Bulgarian link-out to the web instead of a dead end. Tests: one routing test per /me state; UI tests per gate through the fixture seam.",
+     "inventoryFeatures": [
+      "Session-state gates and root routing",
+      "Per-farm second factor",
+      "Access-key gate (invitation codes, NOT passkeys)",
+      "Terms acceptance",
+      "Suspended account screen",
+      "Deletion pending and restore"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P4.5",
+     "title": "Password-only accounts: link-out to the web",
+     "scope": "Sign in with Apple is OUT of the Android roadmap (owner, 2026-12-10). This subphase gives a password-only account a way forward instead: the sign-in screen explains in Bulgarian that the account has no Google or Microsoft sign-in and links to the web (system browser, not a WebView) where the person adds one. Tests: flow test with fixtures; screenshot of the screen; source check that no password field exists in the app.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    },
+    {
+     "id": "P4.6",
+     "title": "Sign-out reset, ResponseCache and cached reads",
+     "scope": "SessionReset.resetUserState() with a test that enumerates every @Singleton holding per-user state (fails on an unaccounted one); server revoke on sign-out; ResponseCache on disk keyed by user+farm, encrypted with a Keystore key, with an allowlist that excludes messaging, admin, /leases and /reports/rent-roll; CachedResource/LoadState cache-first with conditional GET and stale-with-date, no TTL. Tests: reset test with a planted singleton as positive control; cache key isolation between two users and two farms; allowlist guard.",
+     "inventoryFeatures": [
+      "ResponseCache (user+farm keyed on-disk cache)",
+      "CachedResource and LoadState (cache-first reads, conditional GET)",
+      "Session lifecycle: reset, epoch, identity, revocation",
+      "Sign-out, session reset and server revoke"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P4.7",
+     "title": "Read-only journal on real data",
+     "scope": "Journal list (Земеделски дневник) with keyset paging and entry detail, read-only, cache-first. No write affordances yet. Tests: wire-decode against synthetic journal fixtures; UI test through the seam; screenshot set.",
+     "inventoryFeatures": [
+      "Journal list (Земеделски дневник)",
+      "Journal entry detail"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P4.8",
+     "title": "P4 hardening",
+     "scope": "Identity under real conditions.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P4.8",
+    "focus": [
+     "Owner device script: sign in with Google and Entra, switch between two farms, revoke from the web and watch the app return to sign-in, sign out and confirm the cache directory is empty",
+     "Process death during sign-in and during refresh",
+     "Access-key, terms, suspended and deletion-pending routes walked with fixtures",
+     "426 floor raised on a local server shows the update screen"
+    ]
+   },
+   "exitCriteria": [
+    "The owner reads their production journal on the phone",
+    "Singleton reset test green with a positive control",
+    "No token-shaped data in logs, cache files or backups"
+   ],
+   "deviceMilestone": "The owner signs in on the phone, switches farms, and reads the real Земеделски дневник offline after a first online load.",
+   "dependsOn": [
+    "P2",
+    "P3"
+   ]
+  },
+  {
+   "id": "P5",
+   "title": "App shell and navigation",
+   "goal": "Launch order, tabs synced with the web, per-tab stacks, the menu, in-app browser and the operational plumbing (crash reports, usage events, diagnostics).",
+   "whyNow": "Field screens in P8-P9 need a stable place to live; bottom-tab order is shared vocabulary with web and iOS and must be right before more tabs appear.",
+   "subphases": [
+    {
+     "id": "P5.1",
+     "title": "Main shell, launch order and router",
+     "scope": "AgrentApp bootstrap and foreground lifecycle (refresh /me on foreground, re-enqueue work); Navigation-Compose type-safe routes with per-tab back stacks; predictive back; launch order sign-in -> gates -> tabs. Tests: route serialisation round-trip; back-stack tests per tab; process-death restoration test.",
+     "inventoryFeatures": [
+      "App bootstrap and foreground lifecycle (AgrentApp)",
+      "Router, routes and per-tab stacks (AppRouter, AppRoute, RoutedStack)",
+      "Main shell: launch order, auth routing, tab view and foreground lifecycle"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P5.2",
+     "title": "Bottom tabs synced with web and server",
+     "scope": "BottomTabsStore reading User.bottomTabOrder: resolve, clamp to 5, Начало pinned first, unknown ids preserved on write; «Долна лента» customiser writing back through /api/account/bottom-tabs. Tests: resolution table ported from iOS; a write that preserves an unknown id.",
+     "inventoryFeatures": [
+      "Bottom tab bar: AppSurface and BottomTabsStore, synced with web and server",
+      "«Долна лента» tab customiser"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P5.3",
+     "title": "Menu, in-app browser and placeholders",
+     "scope": "Hamburger menu with four nested groups; in-app browser (Custom Tab) for https links; «Предстои» placeholder for every destination not built yet, so navigation is complete from day one. Tests: every menu destination resolves to a route or a placeholder.",
+     "inventoryFeatures": [
+      "Hamburger menu (AppMenu) with four nested groups",
+      "In-app browser",
+      "«Предстои» placeholder"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P5.4",
+     "title": "Crash reports, usage events, logging sinks, diagnostics",
+     "scope": "Sentry EU with a scrubber and a release-only DSN; fixed-vocabulary usage events; log sinks; app version and an admin-only Diagnostics screen. Tests: scrubber removes tokens, emails and coordinates (location never leaves the phone); a guard that usage events use the enum vocabulary only.",
+     "inventoryFeatures": [
+      "Crash reporting (Sentry, scrubbed, release-only DSN)",
+      "Usage events (fixed-vocabulary telemetry)",
+      "App version and admin Diagnostics screen",
+      "Diagnostics"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P5.5",
+     "title": "P5 hardening",
+     "scope": "Shell robustness.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P5.5",
+    "focus": [
+     "Owner device script: rotate, split-screen and fold (or a large-screen emulator) per the orientation ruling, predictive back gesture on every tab, change tab order on the web and see it on the phone",
+     "Crash test event visible in Sentry EU with nothing personal in it",
+     "Cold start time measured on the owner's oldest device"
+    ]
+   },
+   "exitCriteria": [
+    "All tabs and menu entries reachable; unbuilt ones show «Предстои»",
+    "Tab order round-trips with the web"
+   ],
+   "deviceMilestone": "The owner reorders tabs on the web and the phone follows on next foreground.",
+   "dependsOn": [
+    "P4"
+   ]
+  },
+  {
+   "id": "P6",
+   "title": "Offline writes, uploads and live updates",
+   "goal": "A durable outbox with iOS's stop rules, idempotent retries, background draining by WorkManager, the shared undo convention, multipart uploads, prefetch and the SSE stream.",
+   "whyNow": "Field work happens without signal; the treatment and task flows in P8-P9 are built on this, and the outbox rules are the part of iOS most expensive to get wrong.",
+   "subphases": [
+    {
+     "id": "P6.1",
+     "title": "Write outcomes and idempotent retry",
+     "scope": "Write outcome classification (delivered, refused, conflict, unknown); IdempotentRetry with a persisted Idempotency-Key per logical write; WritePolicy per route (the cost key is a nonce plus a hash of the canonical encoding and is never retried - an unknown outcome is shown as unknown). Tests: one test per outcome; the cost policy refuses a retry.",
+     "inventoryFeatures": [
+      "Write outcome classification and IdempotentRetry"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P6.2",
+     "title": "Outbox store and drain rules",
+     "scope": "PendingOperations persisted per user (Room or file store, cleared by SessionReset); OutboxStore drain with iOS stop rules, conflict resolution and parking instead of deletion; the treatment outbox semantics from the 2026-10-14 ruling. Tests: drain order, stop on 401/426/429, park on 4xx, retain on 5xx; process death mid-drain does not duplicate.",
+     "inventoryFeatures": [
+      "Offline outbox store (PendingOperations)",
+      "Outbox drain, stop rules and conflict resolution (OutboxStore)",
+      "Offline outbox core (PendingOperations + OutboxStore + banner)"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P6.3",
+     "title": "Background drain and OutboxBanner",
+     "scope": "WorkManager unique work with network constraint, re-enqueued on boot (RECEIVE_BOOT_COMPLETED), app start and after a token refresh; never a second process; OutboxBanner showing pending, blocked-of-pending and lost. Tests: WorkManager test driver; banner states screenshot set.",
+     "inventoryFeatures": [
+      "OutboxBanner (global queue status)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P6.4",
+     "title": "Uploads and documents transport",
+     "scope": "postForDocument/getForDocument, multipart with streaming bodies, FileProvider for sharing downloads, Photo Picker and ImageDecoder (no HEIC sent; JPEG). Tests: multipart boundary and header tests; downloaded files land in app-private storage only.",
+     "inventoryFeatures": [
+      "Documents and uploads (postForDocument/getForDocument, multipart)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P6.5",
+     "title": "Live updates and offline prefetch",
+     "scope": "SSE /api/me/stream with okhttp-sse, reconnect with backoff, frame kinds decoded leniently (unknown ignored, 'person' tenantId sentinel never used as a farm filter); offline prefetch of cached lists for the active farm. Tests: frame decoding fixtures; reconnect test; prefetch respects the cache allowlist.",
+     "inventoryFeatures": [
+      "Live updates (SSE /api/me/stream) and event-stream transport",
+      "Offline prefetch"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P6.6",
+     "title": "P6 hardening",
+     "scope": "Offline under real conditions.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P6.6",
+    "focus": [
+     "Owner device script: airplane mode overnight with queued writes, reboot, reconnect, confirm drain and no duplicates; force-stop mid-drain; Doze and battery saver",
+     "429 pause observed against a local server",
+     "Process death and low-memory kill during uploads"
+    ]
+   },
+   "exitCriteria": [
+    "Outbox survives reboot and process death with no duplicate writes",
+    "Undo primitive used by every destructive path built so far"
+   ],
+   "deviceMilestone": "With the phone offline overnight, queued test writes against a local server drain once after reboot and reconnect.",
+   "dependsOn": [
+    "P4",
+    "P5"
+   ]
+  },
+  {
+   "id": "P7",
+   "title": "Geometry and the map platform («Карта»)",
+   "goal": "Pure parcel geometry in :core, one map engine wrapper, and the «Карта» tab with blocks, parcels, tap targeting and the standing-in hint.",
+   "whyNow": "Treatments select parcels on a map; doing geometry and the map engine before the field core (graft from B) means the field flows are built once on the real map rather than on a stand-in.",
+   "subphases": [
+    {
+     "id": "P7.1",
+     "title": "Parcel geometry in :core",
+     "scope": "Bounds, geodesic area, point-in-polygon with holes, MultiPolygon, centroid and label point; all pure Kotlin JVM. Tests: geometry tables ported from iOS with synthetic shapes; property tests for area invariance under ring rotation.",
+     "inventoryFeatures": [
+      "Parcel geometry, bounds, geodesic area, hit-testing (pure maths)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P7.2",
+     "title": "Map engine wrapper",
+     "scope": "One SatelliteParcelMap composable over the engine chosen in the open question (MapLibre recommended); overlay stack, camera commands, labels and remount rules; three map modes with the owner's colours (ground #6E6A52, sown #3E8E4F, fallow #9A9560 dashed 7/5). Tests: a guard that only the wrapper imports the engine; overlay-order unit tests; screenshot of each mode.",
+     "inventoryFeatures": [
+      "Map engine: overlay stack, camera commands, labels, remount rules (SatelliteParcelMap)"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P7.3",
+     "title": "Blocks list and block map",
+     "scope": "«Карта» tab (renamed per 2026-11-19) listing blocks with deep link; block parcel map screen (ParcelMapView hub) with the lower-left see-through back arrow. Tests: wire-decode of locations and parcels fixtures; UI test through the seam.",
+     "inventoryFeatures": [
+      "Blocks list («Карта» tab) and block deep link",
+      "Block parcel map screen (ParcelMapView hub)"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P7.4",
+     "title": "Parcel targeting and standing-in",
+     "scope": "Parcel tap, overlap chooser and target/focus walk; device location with «Намирате се в» computed on the phone only (never sent). Tests: hit-testing with overlaps; a guard that location types are never serialised into a request body.",
+     "inventoryFeatures": [
+      "Parcel tap, overlap chooser and target/focus walk",
+      "Device location and «Намирате се в» (standing-in)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P7.5",
+     "title": "Offline warming",
+     "scope": "Warm blocks and parcels for the active farm into ResponseCache; map tiles follow the engine's own cache rules (no tile pack yet). Tests: warming respects the allowlist and the user+farm key.",
+     "inventoryFeatures": [
+      "Offline warming of blocks and parcels"
+     ],
+     "serverDeps": [],
+     "size": "S"
+    },
+    {
+     "id": "P7.6",
+     "title": "P7 hardening",
+     "scope": "Map performance and correctness on hardware.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P7.6",
+    "focus": [
+     "Owner device script: open the largest block on the oldest phone, pan and zoom, tap overlapping parcels, stand in a field and read «Намирате се в»",
+     "Frame-time measurement with the largest farm's synthetic-equivalent geometry",
+     "Engine choice recorded in PARITY.md with its licence"
+    ]
+   },
+   "exitCriteria": [
+    "«Карта» works on real farm data with the three modes",
+    "Location provably stays on device"
+   ],
+   "deviceMilestone": "The owner stands in a field and the phone names the parcel they stand in.",
+   "dependsOn": [
+    "P4",
+    "P5"
+   ]
+  },
+  {
+   "id": "P8",
+   "title": "Field core I: journal and treatments",
+   "goal": "The full Земеделски дневник and the «Ново мероприятие» flow with check step, offline save, finish/abandon and corrections.",
+   "whyNow": "This is the highest-value daily work on a farm and the first write path; it exercises the outbox, the map and the Bulgarian copy together.",
+   "subphases": [
+    {
+     "id": "P8.1",
+     "title": "Journal filters and removal",
+     "scope": "Journal filters; row removal with the undo convention (manual deletes only, «Кошче» not offered). Tests: filter query building against the route contract; undo cancels the write.",
+     "inventoryFeatures": [
+      "Journal filters",
+      "Journal row removal with undo"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P8.2",
+     "title": "Treatment flow: fields and place steps",
+     "scope": "«Ново мероприятие» fields step and place step (crop and parcels, picking on the map from P7). Tests: step-state tests; WireDecimal input for rates; screenshots at two font scales.",
+     "inventoryFeatures": [
+      "New treatment flow: fields step (Ново мероприятие)",
+      "New treatment flow: place step (crop and parcels)"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P8.3",
+     "title": "Check step and save",
+     "scope": "«Проверка» step; TreatmentAttempt save through the outbox with the resumable completeness rule (a 2xx that records fewer parcels is retained for a re-send under the same key); saved screen. Tests: completeness expectation unit tests; outbox integration with fixtures; nothing fires in CI (fixture seam only).",
+     "inventoryFeatures": [
+      "New treatment flow: check step («Проверка»)",
+      "Treatment / activity save (TreatmentAttempt) and saved screen"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P8.4",
+     "title": "Finish, abandon and corrections",
+     "scope": "Finish or abandon an unfinished treatment; «Коригирай» treatment correction; activity correction. Tests: one behavioural test per transition; conflict handling.",
+     "inventoryFeatures": [
+      "Finish or abandon an unfinished treatment",
+      "Treatment correction («Коригирай»)",
+      "Activity correction"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P8.5",
+     "title": "Treatment map and farm record PDF",
+     "scope": "«Виж на картата» treatment map; Дневник на стопанството PDF downloaded via getForDocument and shown with PdfRenderer, shared through FileProvider. Tests: PDF download to private storage; share intent grants read-only URI.",
+     "inventoryFeatures": [
+      "Farm record PDF (Дневник на стопанството)",
+      "Treatment map («Виж на картата»)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P8.6",
+     "title": "P8 hardening",
+     "scope": "A field day offline.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P8.6",
+    "focus": [
+     "Owner device script: record a treatment offline in a field, finish another, correct one, delete one with undo, reconnect and check the web journal",
+     "Treatment completeness retained-and-resent path exercised against a local server",
+     "TalkBack walk of the whole treatment flow"
+    ]
+   },
+   "exitCriteria": [
+    "A treatment recorded offline appears once in the web journal",
+    "All four outcomes of a save are visible to the operator"
+   ],
+   "deviceMilestone": "The owner records a real treatment in a field with no signal and sees it on the web after reconnecting.",
+   "dependsOn": [
+    "P6",
+    "P7"
+   ]
+  },
+  {
+   "id": "P9",
+   "title": "Field core II: tasks, line marks and the mechanisator",
+   "goal": "Tasks end to end, field operation line marks, and the one-screen МЕХАНИЗАТОР home.",
+   "whyNow": "Tasks are the second daily workflow and the mechanisator persona is a whole user class whose app is a single screen; both are field value that justifies an early store release.",
+   "subphases": [
+    {
+     "id": "P9.1",
+     "title": "Tasks list, detail and parcel tasks",
+     "scope": "Задачи with «Текущи»/«Архив», task detail, and the parcel tasks card and list. Tests: wire-decode; paging; UI tests through the seam.",
+     "inventoryFeatures": [
+      "Parcel tasks card and list («Текущи» / «Архив»)",
+      "Tasks list (Задачи)",
+      "Task detail"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P9.2",
+     "title": "New and edit task",
+     "scope": "«Нова задача» in two steps; «Редактирай задачата»; assignable users picker. Tests: validation; outbox write with idempotency key.",
+     "inventoryFeatures": [
+      "New task («Нова задача», two steps)",
+      "Edit task («Редактирай задачата»)",
+      "Assignable users picker"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P9.3",
+     "title": "Completion, comments and removal",
+     "scope": "«Завърши задачата»; «Коментари»; single removal with swipe and undo; bulk removal. Tests: undo cancels; bulk removal partial-failure display.",
+     "inventoryFeatures": [
+      "Task completion («Завърши задачата»)",
+      "Task comments («Коментари»)",
+      "Task removal (single, swipe with undo)",
+      "Task bulk removal"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P9.4",
+     "title": "Field operation line marks",
+     "scope": "«Земеделска операция» line marks drawn on the map engine and written through the outbox. Tests: geometry encoding; offline queueing.",
+     "inventoryFeatures": [
+      "Field operation line marks («Земеделска операция»)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P9.5",
+     "title": "Mechanisator home",
+     "scope": "«Моите задачи» as the only screen for МЕХАНИЗАТОР, no social surfaces (OD5); every other route refused locally. Tests: a routing test that a mechanisator cannot reach any other destination; screenshot set.",
+     "inventoryFeatures": [
+      "Mechanisator home («Моите задачи»)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P9.6",
+     "title": "P9 hardening",
+     "scope": "Tasks under field conditions.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P9.6",
+    "focus": [
+     "Owner device script: create, assign, complete and comment on a task between two accounts; sign in as a mechanisator test account and try every deep link",
+     "Bulk removal with one forbidden item"
+    ]
+   },
+   "exitCriteria": [
+    "Tasks reach parity with iOS",
+    "Mechanisator confinement holds for every route"
+   ],
+   "deviceMilestone": "A mechanisator account on the phone sees only «Моите задачи» and completes a task offline.",
+   "dependsOn": [
+    "P8"
+   ]
+  },
+  {
+   "id": "P10",
+   "title": "Push notifications and the first wider release",
+   "goal": "FCM registration and routing, the Известия list, and a decision point for an early Play open-test or production release.",
+   "whyNow": "The server FCM track (P1.3-P1.4) lands in parallel; with field core done, push is what makes tasks and alerts reach people, and the app is now useful enough for real users.",
+   "subphases": [
+    {
+     "id": "P10.1",
+     "title": "FCM registration, permission and push links",
+     "scope": "POST_NOTIFICATIONS request in context; token registration with {platform:'ANDROID', fcmToken} and handover on account change; push link routing and PushInbox for taps that arrive before the shell is ready. Tests: registration body fixture; link routing table; a guard that the token never appears in logs.",
+     "inventoryFeatures": [
+      "Push notifications (registration, permission, link routing)",
+      "Push links and PushInbox",
+      "Push registration, permission and tap routing"
+     ],
+     "serverDeps": [
+      "agri-saas: FCM schema + registration arm",
+      "agri-saas: FCM HTTP v1 sender + handover + person-push"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P10.2",
+     "title": "Notifications list (Известия)",
+     "scope": "Известия list with https links opened in the in-app browser. Tests: wire-decode; link classification.",
+     "inventoryFeatures": [
+      "Notifications list (Известия)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P10.3",
+     "title": "Release readiness for open testing",
+     "scope": "Play in-app updates (FLEXIBLE, never IMMEDIATE while the outbox has rows); store listing draft in Bulgarian; Data safety draft derived from the usage-event vocabulary; promote to open testing or production per the open question. Tests: in-app update gating unit test.",
+     "inventoryFeatures": [],
+     "serverDeps": [
+      "agri-saas: privacy notice Android copy"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P10.4",
+     "title": "P10 hardening",
+     "scope": "Push on real devices.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P10.4",
+    "focus": [
+     "Owner device script: receive a task-assigned push with the app killed, locked and in Doze; tap it and land on the task; sign out and confirm no further pushes to that person",
+     "Non-GMS share recorded; the app degrades to SSE-only refresh without crashing on a device without Play services (emulator image)",
+     "VAPID/web push status recorded"
+    ]
+   },
+   "exitCriteria": [
+    "Push reaches the owner's phone from production for a real task",
+    "Release decision recorded in ROADMAP.md"
+   ],
+   "deviceMilestone": "The owner is assigned a task on the web and the phone, locked in a pocket, shows the notification; tapping opens the task.",
+   "dependsOn": [
+    "P1",
+    "P9"
+   ]
+  },
+  {
+   "id": "P11",
+   "title": "Map depth: parcels, cadastre and imagery",
+   "goal": "The parcel screen archive, observations, cadastre search and owners, vegetation indices, orthophoto and boundary import.",
+   "whyNow": "With the map platform and field core in place, these are additive screens on top; they carry the largest remaining locations surface.",
+   "subphases": [
+    {
+     "id": "P11.1",
+     "title": "Parcel screen and nickname",
+     "scope": "Parcel screen with seasons, operations and weeds archives paging independently; parcel nickname/rename. Tests: independent cursor tests; rename write through the outbox.",
+     "inventoryFeatures": [
+      "Parcel nickname / rename",
+      "Parcel screen: archive of seasons, operations and weeds with independent paging"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P11.2",
+     "title": "Observations, comments and notes",
+     "scope": "Crop season, yield and weed observation create, edit and delete with undo; parcel comments and parcel notes. Tests: WireDecimal yields; undo; screenshots.",
+     "inventoryFeatures": [
+      "Crop season / yield / weed observation create, edit and delete with undo",
+      "Parcel comments and parcel notes"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P11.3",
+     "title": "Cadastre search, имоти and owners",
+     "scope": "Cadastre number search (farm, national КАИС, ФБ prefix); «Парцели в блока» and ФБ имоти; parcel owners (top results per the 2026-12-09 ruling); the overlay's noCoverage/pending/unavailable/capped flags each rendered. Tests: a test that every flag in the response schema has UI; wire-decode fixtures.",
+     "inventoryFeatures": [
+      "Cadastre number search (farm + national КАИС + ФБ prefix)",
+      "«Парцели в блока» and ФБ имоти (cadastral parcels within a field or physical block)",
+      "Parcel owners (cadastral ownership of an имот)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P11.4",
+     "title": "Vegetation index overlay",
+     "scope": "NDVI/NDMI/NDRE/GNDVI/EVI overlay with legend and explainer, via the map wrapper's overlay stack. Tests: legend scale tests; overlay order.",
+     "inventoryFeatures": [
+      "Vegetation index overlay (NDVI / NDMI / NDRE / GNDVI / EVI) with legend and explainer"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P11.5",
+     "title": "Orthophoto and physical blocks",
+     "scope": "Orthophoto mode with ФБ outlines, labels and coverage, behind agro.orthophoto and limited to internal/closed tracks until the МЗХ licence is confirmed. Tests: flag-off hides the mode entirely.",
+     "inventoryFeatures": [
+      "Orthophoto mode with physical blocks (ФБ), labels and coverage"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P11.6",
+     "title": "Spatial boundary import",
+     "scope": "Shapefile .zip, KML, KMZ and GeoJSON picked through the Storage Access Framework and uploaded multipart; server-side staging result shown. Tests: MIME and size refusal copy; upload fixtures.",
+     "inventoryFeatures": [
+      "Spatial boundary import (shapefile .zip / KML / KMZ / GeoJSON)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P11.7",
+     "title": "P11 hardening",
+     "scope": "Map depth on hardware.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P11.7",
+    "focus": [
+     "Owner device script: search a cadastral number, open its owners, switch vegetation index, record a yield and undo it, import a small synthetic KML",
+     "Overlay performance on the oldest device",
+     "Orthophoto invisible with the flag off"
+    ]
+   },
+   "exitCriteria": [
+    "Locations area at iOS parity except bundled oblast map (P14) and weather overlays (P19)"
+   ],
+   "deviceMilestone": "The owner finds an имот by cadastral number and sees its owners and vegetation index on the phone.",
+   "dependsOn": [
+    "P7",
+    "P8"
+   ]
+  },
+  {
+   "id": "P12",
+   "title": "«Начало» and agronomy",
+   "goal": "The home dashboard with its blocks, weather, МЗХ documents, satellite briefing, parcel risk and the calendars and reference pages.",
+   "whyNow": "«Начало» is pinned as the first tab; until now it shows «Предстои». It reads from many domains, so it comes after the field and map data it summarises.",
+   "subphases": [
+    {
+     "id": "P12.1",
+     "title": "«Начало» shell and farm activity blocks",
+     "scope": "Dashboard shell, block selection and order; recent journal, my tasks, task trend, low stock and achievements blocks. Tests: block order round-trip; each block's empty and refusal states.",
+     "inventoryFeatures": [
+      "Начало dashboard shell, block selection and order",
+      "Farm activity blocks: recent journal, my tasks, task trend, low stock, achievements"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P12.2",
+     "title": "News tape, prices, costs and national progress",
+     "scope": "Rolling news tape (top 10) and topics; «Цени на моите култури» tiles; campaign costs block; «В страната» national progress. Tests: CommodityName on every tile; WireDecimal money.",
+     "inventoryFeatures": [
+      "News tape (rolling headlines) and news topics",
+      "Crop price tiles («Цени на моите култури»)",
+      "Campaign costs block («Разходи»)",
+      "«В страната» national campaign progress"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P12.3",
+     "title": "Weather",
+     "scope": "Weather and rainfall cards with the coarse place, and the «Времето» sheet, from the source chosen in the open question; the coarse place is derived on the phone and only a rounded point is sent if the server endpoint is used. Tests: rounding test; source attribution shown.",
+     "inventoryFeatures": [
+      "Weather and rainfall cards on Начало, with the coarse place",
+      "Weather sheet («Времето»)"
+     ],
+     "serverDeps": [
+      "agri-saas: weather endpoint (conditional)"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P12.4",
+     "title": "МЗХ documents and satellite briefing",
+     "scope": "МЗХ block, «МЗХ» page and AI key points («Обобщи»); «Сателитно обобщение» briefing block. Tests: wire-decode; streamed or cached summary states.",
+     "inventoryFeatures": [
+      "МЗХ documents: Начало block, «МЗХ» page and AI key points («Обобщи»)",
+      "Satellite field briefing block («Сателитно обобщение»)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P12.5",
+     "title": "Parcel risk",
+     "scope": "«Риск по парцели» list; parcel risk card (readings, explanation, within-field spread, rain since the image); «Във времето» trend on AgrentChart; parcel risk analysis through the assistant endpoint. Tests: chart scrubbing a11y; risk fixtures for each level.",
+     "inventoryFeatures": [
+      "Parcel risk analysis",
+      "«Риск по парцели» farm risk list",
+      "Parcel risk card: readings, explanation, within-field spread, rain since the image",
+      "Risk trend over time («Във времето»)"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P12.6",
+     "title": "Calendars",
+     "scope": "«Календари» hub; agronomic calendar (crops, windows, national figures, costs); lunar calendar with farm frost and spray warnings. Tests: BgDate month grids; warning logic fixtures.",
+     "inventoryFeatures": [
+      "«Календари» hub",
+      "Agronomic calendar: crops, windows, national figures, costs",
+      "Lunar calendar with farm frost/spray warnings"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P12.7",
+     "title": "Benchmarks, thresholds and soil",
+     "scope": "National benchmarks and «Подпомагане» support rates; pest and disease thresholds; soil guide «Почва» (the same screen serves the social-ai-content soil guide entry). Tests: wire-decode; mechanisator access to soil guide matches the server answer.",
+     "inventoryFeatures": [
+      "Soil guide",
+      "National benchmarks and «Подпомагане» support rates",
+      "Pest and disease thresholds",
+      "Soil guide («Почва»)"
+     ],
+     "serverDeps": [
+      "agri-saas: soil-guide mechanisator check"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P12.8",
+     "title": "P12 hardening",
+     "scope": "Dashboard under real use.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P12.8",
+    "focus": [
+     "Owner device script: reorder Начало blocks, read weather in the field, open a parcel risk card and scrub its trend with TalkBack, open each calendar",
+     "Start-to-first-block time on the oldest device",
+     "Weather source attribution and privacy notice agree"
+    ]
+   },
+   "exitCriteria": [
+    "«Начало» replaces its placeholder with every iOS block",
+    "Agronomy area at parity except map weather overlays"
+   ],
+   "deviceMilestone": "The owner opens the app in the morning and reads weather, risk and prices for their own farm on «Начало».",
+   "dependsOn": [
+    "P8",
+    "P11"
+   ]
+  },
+  {
+   "id": "P13",
+   "title": "Calculator, costs and market information",
+   "goal": "The farm calculator and costs, invoice scanning, trends, news, promotions and insurance.",
+   "whyNow": "Costs carry the strictest money rules (exact decimals, no-retry cost key) and reuse the outbox and charts already proven.",
+   "subphases": [
+    {
+     "id": "P13.1",
+     "title": "Calculator overview and costs list",
+     "scope": "Calculator overview (farm figures, crop scope, refusals, benchmarks); «Разходи» list with exact summary. Tests: WireDecimal sums; refusal states.",
+     "inventoryFeatures": [
+      "Calculator overview (farm figures, crop scope, refusals, benchmarks)",
+      "Costs list & exact summary («Разходи»)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P13.2",
+     "title": "Cost breakdown and charts",
+     "scope": "Breakdown and charts on AgrentChart with scrubbing. Tests: chart a11y; EUR-only formatting.",
+     "inventoryFeatures": [
+      "Cost breakdown & charts"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P13.3",
+     "title": "Cost entry, delete and reset",
+     "scope": "«Нов разход» crop sheet and «Общи» overhead sheet with the nonce-plus-hash cost key and no retry; swipe delete with undo; «Нулирай» all costs behind a typed confirmation. Tests: canonical encoding hash test; unknown-outcome display.",
+     "inventoryFeatures": [
+      "New cost: crop sheet («Нов разход» per crop)",
+      "New cost: overhead sheet («Общи», farm-wide)",
+      "Cost delete with undo (swipe)",
+      "Cost reset («Нулирай» all costs)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P13.4",
+     "title": "Invoice scan and document to expenses",
+     "scope": "«Сканирай фактура» via ML Kit Document Scanner (Play services) or Photo Picker fallback, review «От фактура», and document-to-expenses from an uploaded document. Tests: fallback path without Play services; review form mapping fixtures.",
+     "inventoryFeatures": [
+      "Invoice scan & review («Сканирай фактура» -> «От фактура»)",
+      "Document to expenses (invoice read)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P13.5",
+     "title": "Trends, news and promotions",
+     "scope": "«Тенденции» price chart (ZarnoBorsa source); «Новини» feed and topic preferences; «Оферти» promotions list and lead (unfired). Tests: chart fixtures; lead write blocked in CI and screenshots.",
+     "inventoryFeatures": [
+      "Trends price chart («Тенденции», ZarnoBorsa source)",
+      "News feed & topic preferences («Новини»)",
+      "Promotions list & lead («Оферти»)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P13.6",
+     "title": "Insurance",
+     "scope": "Premium preview and lead (FarmRisk) and «Застраховай» enquiry: catalogue, preview shown from the server's figures (never computed on the client), lead unfired until the owner's first real send. Tests: preview decoding in cents and basis points.",
+     "inventoryFeatures": [
+      "Insurance premium preview & lead (FarmRisk)",
+      "Insurance enquiry («Застраховай»): catalogue, premium preview, lead"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P13.7",
+     "title": "P13 hardening",
+     "scope": "Money correctness.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P13.7",
+    "focus": [
+     "Owner device script: enter a cost offline, reconnect, compare to the web to the cent; scan an invoice; reset costs on a test farm",
+     "Every lead and promotion write confirmed unfired until the owner sends one"
+    ]
+   },
+   "exitCriteria": [
+    "Costs at parity with exact decimals",
+    "No outward-facing write has fired from development"
+   ],
+   "deviceMilestone": "The owner scans a real invoice and the cost appears on the web to the cent.",
+   "dependsOn": [
+    "P6",
+    "P12"
+   ]
+  },
+  {
+   "id": "P14",
+   "title": "Exchange, shared chat engine and safety",
+   "goal": "The exchange board and listings, the :chatkit module, exchange messaging, and report-and-block controls.",
+   "whyNow": "The exchange is the first surface where users write to each other; the shared chat engine built here is reused by DMs and channels, and Play's user-generated-content policy requires report and block before such a release.",
+   "subphases": [
+    {
+     "id": "P14.1",
+     "title": "Exchange board",
+     "scope": "«Обяви» listings, search, keyset paging and tonnage filter. Tests: query building; wire-decode.",
+     "inventoryFeatures": [
+      "Exchange board: listings, search, paging, tonnage filter («Обяви»)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P14.2",
+     "title": "Region map and farm search",
+     "scope": "Exchange region map and oblast filter on the bundled Bulgaria oblast map; board farm search. Tests: oblast key mapping matches regionCode values.",
+     "inventoryFeatures": [
+      "Bundled Bulgaria oblast map (BulgariaMap) for Exchange",
+      "Exchange region map & oblast filter",
+      "Board farm search (farm directory folded into the board)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P14.3",
+     "title": "Listing detail, public farm page and deep links",
+     "scope": "Listing detail; listing deep link from notifications; public farm page /f/{handle} with share and App Link once assetlinks is live. Tests: App Link intent filter verification test; deep link routing table.",
+     "inventoryFeatures": [
+      "Public farm deep link /f/{handle}",
+      "Listing detail",
+      "Listing deep link from notifications",
+      "Public farm page (/f/{handle}), share & deep link"
+     ],
+     "serverDeps": [
+      "agri-saas: assetlinks.json route"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P14.4",
+     "title": "Own listings",
+     "scope": "«Нова обява» (publish as farm, unfired), edit listing as full replacement with the concurrency check, fulfil/withdraw custody, «Моите обяви», «Моите заявки» read-only (inquiry-create stays removed per 2026-10-01). Tests: concurrency conflict display; unfired guard.",
+     "inventoryFeatures": [
+      "New listing («Нова обява», publish as farm)",
+      "Edit listing (full replacement with concurrency check)",
+      "Listing custody: fulfil / withdraw",
+      "My listings («Моите обяви»)",
+      "My inquiries («Моите заявки», read-only)"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P14.5",
+     "title": "ChatKit shared chat engine (:chatkit)",
+     "scope": "Gradle module :chatkit: timeline as a pure server projection, day pills, unread divider frozen on first payload, composer, long-press reactions with a visible keyboard/TalkBack alternative, retract hidden for DMs per 2026-11-13. Tests: row-building tests; composer clears only on success; a11y alternative exists for every gesture.",
+     "inventoryFeatures": [
+      "ChatKit shared chat engine"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P14.6",
+     "title": "Exchange messaging",
+     "scope": "«Съобщения» inbox with unread badge; conversation send, retract, read, close and block (exchange block tells the buyer). Tests: block states; SSE-driven refresh.",
+     "inventoryFeatures": [
+      "Exchange messaging: inbox & unread badge («Съобщения»)",
+      "Exchange messaging: conversation (send, retract, read, close, block)"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P14.7",
+     "title": "Report content and block a person",
+     "scope": "Beyond iOS: «Сигнализирай» on listings, messages and threads and «Блокирай потребителя» (silent person block), via /api/social/reports and /api/social/blocks; block gated on social.person-blocks. Tests: payload never carries reporterUserId; flag-off renders nothing.",
+     "inventoryFeatures": [
+      "Report content and block a person (not on iOS)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P14.8",
+     "title": "P14 hardening",
+     "scope": "Messaging safety and unfired writes.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P14.8",
+    "focus": [
+     "Owner device script: browse listings by oblast, open a farm page from a shared link, exchange messages between two test accounts the owner controls, block and report",
+     "Verify no listing, message or report was sent from CI or screenshots",
+     "App Link verification passes on device"
+    ]
+   },
+   "exitCriteria": [
+    "Exchange at parity, report and block present",
+    "The owner has made the first real send"
+   ],
+   "deviceMilestone": "Two of the owner's accounts message each other about a listing, and a shared /f/ link opens the app.",
+   "dependsOn": [
+    "P10",
+    "P13"
+   ]
+  },
+  {
+   "id": "P15",
+   "title": "Direct messages and channels",
+   "goal": "Direct messages merged into «Съобщения» and the channels surface on :chatkit.",
+   "whyNow": "Reuses :chatkit and the report/block controls from P14; channels are a large but self-contained surface.",
+   "subphases": [
+    {
+     "id": "P15.1",
+     "title": "Direct messages",
+     "scope": "DM inbox merged into «Съобщения» (?source=dm), conversation and requests, opener «Пиши». Tests: merged inbox ordering; request state; block makes the thread disappear for the blocked side.",
+     "inventoryFeatures": [
+      "Direct-message inbox merged into «Съобщения»",
+      "Direct-message conversation and requests",
+      "DM conversation opener («Пиши»)"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P15.2",
+     "title": "Channels directory and feed",
+     "scope": "Directory grouped by key prefix with unread badges; feed newest-first reversed once for the timeline. Tests: grouping including unknown prefixes; unread from joinedAt.",
+     "inventoryFeatures": [
+      "Channels directory and unread badges",
+      "Channel feed"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P15.3",
+     "title": "Threads and composer",
+     "scope": "Thread, replies and resolved questions; composer with QUESTION kind and the public display name prompt (setting a name publishes it). Tests: hidden posts carry no author; composer keeps text on failure.",
+     "inventoryFeatures": [
+      "Channel thread, replies and resolved questions",
+      "Channel composer and public display name"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P15.4",
+     "title": "Media posts and cards",
+     "scope": "Photo posts (JPEG) and voice notes via MediaRecorder; machine-written cards composed from the payload in the reader's language. Tests: recording permission flow; card text fixtures for all four kinds.",
+     "inventoryFeatures": [
+      "Photo and voice-note posts",
+      "Machine-written channel cards"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P15.5",
+     "title": "«За Вас», search, permalinks and digest",
+     "scope": "Mentions and replies; channel search; five-segment permalinks and push deep links; morning digest opt-in. Tests: permalink routing; digest toggle round-trip.",
+     "inventoryFeatures": [
+      "«За Вас» (mentions and replies)",
+      "Channel search",
+      "Channel permalinks and push deep links",
+      "Channel morning digest opt-in"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P15.6",
+     "title": "P15 hardening",
+     "scope": "Social surface on devices.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P15.6",
+    "focus": [
+     "Owner device script: join a channel, post a question with a photo, reply from a second account, mute, receive a mention push, open the permalink",
+     "Mechanisator account sees no social surface",
+     "TalkBack across chat timelines"
+    ]
+   },
+   "exitCriteria": [
+    "Social area at parity with iOS"
+   ],
+   "deviceMilestone": "A mention posted from the web reaches the phone and opens the exact post.",
+   "dependsOn": [
+    "P14"
+   ]
+  },
+  {
+   "id": "P16",
+   "title": "Assistant, documents and library",
+   "goal": "The streaming assistant with its proposals and memory, the documents area with Drive, and «Вдъхновение».",
+   "whyNow": "The assistant depends on journal, costs and documents forms existing to receive proposals; documents reuse the upload transport.",
+   "subphases": [
+    {
+     "id": "P16.1",
+     "title": "Assistant launcher and streaming",
+     "scope": "Floating launcher; sheet with a streaming turn; provisional answer and Markdown block rendering. Tests: stream frame decoding; Markdown subset rendering.",
+     "inventoryFeatures": [
+      "Assistant launcher (floating button)",
+      "Assistant sheet and streaming turn",
+      "Provisional streamed answer and Markdown block rendering"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P16.2",
+     "title": "Assistant actions",
+     "scope": "Answer links; proposals into entry forms (journal, costs, tasks); document download; assistant promotions; background keep-alive per the open question. Tests: proposal-to-form mapping fixtures.",
+     "inventoryFeatures": [
+      "Assistant answer links",
+      "Assistant proposals into entry forms",
+      "Assistant document download",
+      "Assistant promotions",
+      "Assistant background keep-alive"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P16.3",
+     "title": "Assistant memory and history",
+     "scope": "Remembered points; past conversations. Tests: delete memory with undo; history paging.",
+     "inventoryFeatures": [
+      "Assistant memory — remembered points",
+      "Past assistant conversations"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P16.4",
+     "title": "Documents",
+     "scope": "Documents list and preview (PdfRenderer, images); upload by scan, photo or file; delete with undo and Drive copy. Tests: upload refusals; preview from private storage only.",
+     "inventoryFeatures": [
+      "Documents list and preview",
+      "Document upload (scan, photo, file)",
+      "Document delete with undo, and Drive copy"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P16.5",
+     "title": "Retention, Drive sync and library",
+     "scope": "Documents retention and storage figures; Google Drive sync connect from Android; Library «Вдъхновение». Tests: Drive connect flow with fixtures.",
+     "inventoryFeatures": [
+      "Library «Вдъхновение»",
+      "Documents retention, storage and Google Drive sync"
+     ],
+     "serverDeps": [
+      "agri-saas: Drive connect client android"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P16.6",
+     "title": "P16 hardening",
+     "scope": "Assistant and documents on devices.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P16.6",
+    "focus": [
+     "Owner device script: ask the assistant to draft a journal entry and accept it, leave the app mid-answer and return, upload a scanned document and copy it to Drive",
+     "AI budget refusal copy displayed in Bulgarian"
+    ]
+   },
+   "exitCriteria": [
+    "Assistant, documents and library at parity"
+   ],
+   "deviceMilestone": "The owner asks the assistant on the phone and turns its answer into a journal entry.",
+   "dependsOn": [
+    "P13",
+    "P14"
+   ]
+  },
+  {
+   "id": "P17",
+   "title": "Account, administration and machines",
+   "goal": "Profile, account picture, deletion request, farm creation, admin pages and the machines area.",
+   "whyNow": "These are low-frequency but required for a self-sufficient app and for Play's in-app deletion requirement.",
+   "subphases": [
+    {
+     "id": "P17.1",
+     "title": "Profile, picture, deletion and farm creation",
+     "scope": "«Профил»; account picture upload (256x256 JPEG, no HEIC), remove and display; account deletion request with explicit recovery; farm creation wizard (until here a user with no farm sees a link to the web). Tests: image resize; deletion state round-trip.",
+     "inventoryFeatures": [
+      "Account deletion request",
+      "Profile page (Профил)",
+      "Account picture (upload, remove, display)",
+      "Farm creation wizard"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P17.2",
+     "title": "Admin index, theme, members",
+     "scope": "Admin index with the theme picker; members and invitations (invitations unfired). Tests: role gating per action.",
+     "inventoryFeatures": [
+      "Admin index and theme",
+      "Members and invitations"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P17.3",
+     "title": "Farm profile and public profile",
+     "scope": "Стопанство view and edit; public farm profile (brand, handle, consent, publication, share card). Tests: consent gating before publish.",
+     "inventoryFeatures": [
+      "Farm profile (Стопанство) view and edit",
+      "Public farm profile (brand, handle, consent, publication, share card)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P17.4",
+     "title": "Machines",
+     "scope": "«Машини» fleet; machine day (route and worked parcels on the map); add tracker; task machines section; machine deep link from alert push. Tests: route geometry decoding; deep link routing.",
+     "inventoryFeatures": [
+      "Machines fleet («Машини»)",
+      "Machine day (route and worked parcels)",
+      "Add tracker («Нов тракер»)",
+      "Task machines section",
+      "Machine deep link from alert push"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P17.5",
+     "title": "P17 hardening",
+     "scope": "Admin and machines on devices.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P17.5",
+    "focus": [
+     "Owner device script: change avatar, invite a member, edit the farm profile, open a machine's day from an alert push, request deletion on a test account and restore it",
+     "Play in-app deletion entry verified against the web path"
+    ]
+   },
+   "exitCriteria": [
+    "Identity-admin and field-work areas at parity except platform consoles"
+   ],
+   "deviceMilestone": "The owner opens a machine's route for today from an alert notification.",
+   "dependsOn": [
+    "P10",
+    "P11"
+   ]
+  },
+  {
+   "id": "P18",
+   "title": "Play production release",
+   "goal": "A compliant, measured production release with staged rollout and the PWA handover.",
+   "whyNow": "Every iOS area is now present; the store listing, policies and release audits close the gap between a tested app and a published one.",
+   "subphases": [
+    {
+     "id": "P18.1",
+     "title": "Store listing and policies",
+     "scope": "Bulgarian store listing and screenshots from the harness; Data safety form; content rating; account-deletion URL pointing at the web path; privacy notice link; target API level compliance. Tests: a check that Data safety matches the usage-event vocabulary and permissions in the merged manifest.",
+     "inventoryFeatures": [],
+     "serverDeps": [
+      "agri-saas: web account deletion path",
+      "agri-saas: privacy notice Android copy"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P18.2",
+     "title": "Release audits",
+     "scope": "R8 with mapping upload to Sentry; baseline profile; APK size budget; cold start and ANR measurement; full Test Lab matrix; Accessibility Scanner on every screen; orientation and large-screen behaviour per the ruling. Tests: size and startup budgets enforced in CI.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P18.3",
+     "title": "Staged rollout and PWA handover",
+     "scope": "Staged production rollout with halt procedure; FLEXIBLE in-app updates live; web manifest related_applications and PWA self-unsubscribe on install; onboarding copy explaining app vs web sign-in (separate sessions). Tests: halt rehearsal in the internal track.",
+     "inventoryFeatures": [],
+     "serverDeps": [
+      "agri-saas: manifest id pin",
+      "agri-saas: related_applications + self-unsubscribe"
+     ],
+     "size": "M"
+    },
+    {
+     "id": "P18.4",
+     "title": "P18 hardening",
+     "scope": "Production rehearsal.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P18.4",
+    "focus": [
+     "Owner device script: install from production on a clean device, migrate from the PWA, sign in, use one flow per area",
+     "Rollback rehearsal: halt a staged rollout and ship a fix",
+     "PARITY.md audited for any 'unverified' row"
+    ]
+   },
+   "exitCriteria": [
+    "App published in production",
+    "No unverified rows without an owner decision"
+   ],
+   "deviceMilestone": "A farmer who is not the owner installs Agrent from Google Play and signs in.",
+   "dependsOn": [
+    "P17"
+   ]
+  },
+  {
+   "id": "P19",
+   "title": "Later and beyond iOS",
+   "goal": "Platform consoles, map weather overlays and Android-only improvements chosen by the owner.",
+   "whyNow": "These are low-priority or owner-optional; they wait until after production so they never delay it.",
+   "subphases": [
+    {
+     "id": "P19.1",
+     "title": "Platform-farm consoles",
+     "scope": "Access keys administration, agro-calendar overrides, market-price overrides and the promotions console for the platform farm, unless ruled web-only. Tests: platform-farm gating.",
+     "inventoryFeatures": [
+      "Access keys administration (platform farm)",
+      "Agro-calendar overrides (platform farm)",
+      "Platform market-price overrides (Цени)",
+      "Admin promotions console (platform farm)"
+     ],
+     "serverDeps": [],
+     "size": "M"
+    },
+    {
+     "id": "P19.2",
+     "title": "Map weather overlays",
+     "scope": "Wind particles, isobars and clouds as overlays (the full-screen wind map stays removed per 2026-11-07). Tests: overlay performance budget.",
+     "inventoryFeatures": [
+      "Map weather overlays: wind particles, isobars, clouds"
+     ],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P19.3",
+     "title": "Beyond-iOS candidates",
+     "scope": "Owner-selected items: «Моите устройства» session list, offline map packs, home-screen widgets (Glance), https App Links for more native screens, data export entry linking to the web. Each enters PARITY.md as an Android-only row.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "L"
+    },
+    {
+     "id": "P19.4",
+     "title": "P19 hardening",
+     "scope": "Optional surfaces.",
+     "inventoryFeatures": [],
+     "serverDeps": [],
+     "size": "S"
+    }
+   ],
+   "hardening": {
+    "id": "P19.4",
+    "focus": [
+     "Owner device script per item shipped",
+     "Performance budgets re-run after overlays"
+    ]
+   },
+   "exitCriteria": [
+    "Every inventory feature placed or ruled out"
+   ],
+   "deviceMilestone": "The owner sees wind overlays on the block map on the phone.",
+   "dependsOn": [
+    "P18"
+   ]
+  }
+ ],
+ "crossPhaseRules": [
+  "One subphase per agent session: branch, PR, every CI check reads pass, squash-merge; each merge touching app code uploads to the Play internal track by itself, and the agent checks that upload run went green.",
+  "Server contract comes from agri-saas src/generated/openapi.json plus route code where the spec is thin; models are hand-written and lenient (unknown enum values decode to UNKNOWN), never generated from the 11 MB spec; peer sessions describe intent, spec and code are what shipped.",
+  "Every request goes through the one transport and is stamped with X-Agrent-Client android/<major>.<minor> and x-agrent-client-version; a test fails on any unstamped request; the contract number is raised only when a decode test proves every shape of that version, MultiPolygon included.",
+  "No HTTP disk cache anywhere (OkHttp cache null, image loader memory-only); the only on-disk cache is ResponseCache, keyed by user and farm, encrypted with a Keystore key, behind an allowlist that excludes messaging, admin, /leases and /reports/rent-roll; cached lists have no TTL and show their date when stale.",
+  "Every built path exists on the server: RouteContractTest checks the endpoint catalogue against the vendored agri-saas route list, refreshed by script; an Android subphase never ships a call to a route that is not live in production.",
+  "Outward-facing writes ship unfired: listings, messages, threads, channel posts, reports, invitations, promotion and insurance leads are exercised only through the debug fixture seam in development, CI and screenshots; the owner makes the first real send and PARITY.md records it.",
+  "Fixtures are synthetic: no real names, geometry, conversations, national ids or emails, and no token- or JWT-shaped strings anywhere, fixtures included (guarded).",
+  "Sign-out resets all per-user state through SessionReset.resetUserState(); a test enumerates every singleton holding user state and fails on one that is not accounted for; the outbox, cache, flags and push token are all reset or handed over.",
+  "Bulgarian UI only: error text through UserMessage (Cyrillic, ending with a full stop), never English; TalkBack and Voice Access names through A11y.Spoken, Cyrillic first; colours from Palette, dates through BgDate, commodity names through CommodityName, the interpunct through MetaSeparator, each held by a guard with a positive control.",
+  "The fixture seam lives only in the debug source set; a check on the release APK fails if any release class references it.",
+  "Every subphase plans its tests: wire-decode tests against recorded synthetic fixtures, the route-contract test, source-reading guards with positive controls, behavioural JVM/Robolectric tests, Compose UI tests through the fixture seam, and Roborazzi accessibility screenshots in four themes at two font scales.",
+  "Every phase ends with its hardening subphase: a numbered owner device script, guard positive controls re-proven, and every finding filed as a GitHub issue; a phase closes only when the script passes or each deviation is recorded in PARITY.md.",
+  "Latest dated owner ruling wins over iOS code; Android never reproduces an iOS defect that iOS later fixed; PARITY.md records the iOS phase and PR range, the Android subphase, the status and the reason for any deviation; a weekly iOS-head re-diff turns new iOS work into issues.",
+  "Server changes go through agri-saas's own process (npm run verify:changed, npm run pr:gate, a rollback inverse for any destructive migration, a container recreate for a new env var, no closing keyword next to an issue left open, no quoted skip-ci marker) and are verified live before the Android subphase that needs them.",
+  "Token refresh happens in exactly one process behind one mutex; no component declares android:process; only a 401 from refresh signs the user out.",
+  "Money is exact: WireDecimal/BigDecimal end to end, EUR only, never Double; client-side previews never state a price the server did not compute; the cost key is a nonce plus a hash of the canonical encoding and is never retried.",
+  "Location never leaves the phone; usage events use a fixed vocabulary; crash reports go to Sentry EU, scrubbed, from release builds only.",
+  "No deprecated APIs and no warnings: Kotlin warnings are errors, the lint baseline stays empty, nothing requires an API level above minSdk without a version check.",
+  "In-app updates are FLEXIBLE only, and never prompted while the outbox holds rows.",
+  "Every destructive action uses the shared undo toast (5 s, 20 s with TalkBack on), except cost reset and account deletion, which use explicit confirmation."
+ ],
+ "risks": [
+  {
+   "risk": "A new personal Play developer account must run a closed test with 12 testers for 14 days before production, and the owner is the only person who can recruit them.",
+   "mitigation": "Create the closed track and enrol testers in P0.3 so the clock runs while foundations are built; ask the account-type question first.",
+   "phase": "P0"
+  },
+  {
+   "risk": "FCM server work is L-sized and on the push critical path; it needs a secret on the VM and a container recreate.",
+   "mitigation": "Run the agri-saas track from day one in parallel (P1.3, P1.4); verify with the names-only env probe; Android push (P10.1) waits only on those two rows.",
+   "phase": "P1"
+  },
+  {
+   "risk": "Token refresh racing between the UI and the WorkManager drain triggers refresh-token family revocation and signs the user out.",
+   "mitigation": "One in-process mutex, no android:process, a 20-concurrent-401 test, and process-death tests in P4.2 and P6.6.",
+   "phase": "P4"
+  },
+  {
+   "risk": "The system browser keeps the previous Google account, so a shared farm phone signs into the wrong person (iOS #379).",
+   "mitigation": "Auth Tab or ephemeral Custom Tab; fall back to server prompt=select_account; owner device script with two accounts.",
+   "phase": "P4"
+  },
+  {
+   "risk": "Process death or reboot mid-drain duplicates or loses field writes.",
+   "mitigation": "Persisted idempotency keys per logical write, parking instead of deleting, the treatment completeness rule, and overnight-offline device scripts.",
+   "phase": "P6"
+  },
+  {
+   "risk": "Hand-written models drift from an 11 MB spec that keeps changing.",
+   "mitigation": "Wire-decode fixtures per route, RouteContractTest against a refreshed inventory, spec-over-prose checks, and the weekly iOS re-diff.",
+   "phase": "P2"
+  },
+  {
+   "risk": "iOS keeps shipping while Android catches up, so the target moves.",
+   "mitigation": "PARITY.md ledger with iOS PR ranges, weekly re-diff into issues, and the compression rule that builds only the latest ruling.",
+   "phase": "P0"
+  },
+  {
+   "risk": "Map rendering on low-end Android phones is slow with real farm geometry.",
+   "mitigation": "Single engine wrapper, measure on the owner's oldest device in P7.6, simplify geometry for overview zooms, budget frame time.",
+   "phase": "P7"
+  },
+  {
+   "risk": "An agent fires a real write (listing, message, lead) from CI or screenshots.",
+   "mitigation": "Network denied in screenshot runs, fixture seam only, an unfired-write checklist in each hardening, and the owner's first real send recorded.",
+   "phase": "P14"
+  },
+  {
+   "risk": "Play rejects a messaging release without in-app report and block.",
+   "mitigation": "Ship report-and-block in P14.7, before any release that includes messaging or channels.",
+   "phase": "P14"
+  },
+  {
+   "risk": "Open-Meteo's free tier does not allow commercial use.",
+   "mitigation": "Recommend the server weather endpoint and record the source in the privacy notice.",
+   "phase": "P12"
+  },
+  {
+   "risk": "Devices without Google Play services get no push and no document scanner.",
+   "mitigation": "Measure the non-GMS share in P1.6; SSE refresh while in the foreground; Photo Picker fallback for scanning.",
+   "phase": "P10"
+  },
+  {
+   "risk": "Data safety or the privacy notice disagrees with what the app does, and the store rejects it or misleads users.",
+   "mitigation": "Derive Data safety from the manifest and the usage-event vocabulary; land the Android privacy copy server-side in P1.5 before open testing.",
+   "phase": "P18"
+  },
+  {
+   "risk": "The owner is the single bottleneck for devices, store consoles and first real sends.",
+   "mitigation": "Batch device work into one numbered script per phase; use Test Lab for the device matrix; keep every subphase shippable without owner action.",
+   "phase": "P0"
+  },
+  {
+   "risk": "Android 15 edge-to-edge enforcement and predictive back break the solid chrome and floating back disc.",
+   "mitigation": "Design both in P3.3 and P5.1 against targetSdk 35 behaviour, with screenshot tests.",
+   "phase": "P3"
+  },
+  {
+   "risk": "Cached decrypted personal data (Epic B fields) sits on a lost or sold phone.",
+   "mitigation": "Encrypt ResponseCache with a Keystore key, keep the exclusion allowlist, disable backup, wipe on sign-out.",
+   "phase": "P4"
+  }
+ ],
+ "openQuestions": [
+  {
+   "question": "What minSdk should the app support?",
+   "why": "It decides the device reach for Bulgarian farmers on older phones and which APIs (Photo Picker backport, Keystore features) need fallbacks.",
+   "options": [
+    "minSdk 26 (Android 8)",
+    "minSdk 28 (Android 9)",
+    "minSdk 29 (Android 10)"
+   ],
+   "recommended": "minSdk 26, then re-check against real Android versions from web user agents in P1.6",
+   "blocks": [
+    "P0.1"
+   ],
+   "scopeShaping": true
+  },
+  {
+   "question": "Is the Play developer account a personal or an organisation account, and who are the closed testers?",
+   "why": "A new personal account must run a 12-tester, 14-day closed test before production; the clock should start in P0.3.",
+   "options": [
+    "Organisation account (no closed-test requirement)",
+    "Personal account with 12+ testers recruited now",
+    "Personal account, recruit later"
+   ],
+   "recommended": "Start the closed test in P0.3 whatever the account type, with testers recruited now",
+   "blocks": [
+    "P0.3",
+    "P10.3"
+   ],
+   "scopeShaping": true
+  },
+  {
+   "question": "Release cadence: open testing or production after the field core and push (P10), or only after full parity (P18)?",
+   "why": "An early release gets tasks, treatments and push to farmers months earlier, with «Предстои» for the rest.",
+   "options": [
+    "Production after P10",
+    "Open testing after P10, production at P18",
+    "Internal and closed tracks only until P18"
+   ],
+   "recommended": "Open testing after P10, production at P18; revisit after P14",
+   "blocks": [
+    "P10.3",
+    "P18.1"
+   ],
+   "scopeShaping": true
+  },
+  {
+   "question": "Which physical Android devices does the owner hold for hardening scripts?",
+   "why": "Hardening scripts and performance budgets need at least one old mid-range device and one current device.",
+   "options": [
+    "One current Pixel only",
+    "A current Pixel and an older Samsung mid-range",
+    "Owner's own phone plus Test Lab"
+   ],
+   "recommended": "A current device plus one older mid-range Samsung; Test Lab for the rest",
+   "blocks": [
+    "P0.5"
+   ],
+   "scopeShaping": false
+  },
+  {
+   "question": "Orientation and large screens: phone portrait only, or adaptive layouts?",
+   "why": "targetSdk 35+ on large screens ignores orientation locks, so a locked layout still has to survive landscape and tablets.",
+   "options": [
+    "Adaptive single-pane with a max content width, no bespoke tablet layouts",
+    "Portrait lock on phones, letterboxed on tablets",
+    "Full tablet layouts"
+   ],
+   "recommended": "Adaptive single-pane with a max content width",
+   "blocks": [
+    "P3.3",
+    "P5.5"
+   ],
+   "scopeShaping": true
+  },
+  {
+   "question": "Which map engine?",
+   "why": "It decides licences, offline tiles, the vector basemap the web already uses, and whether the map needs Google Play services.",
+   "options": [
+    "MapLibre Android",
+    "Google Maps SDK",
+    "Both behind the wrapper"
+   ],
+   "recommended": "MapLibre, matching the web's style and the server's basemap proxy, with no Play services dependency",
+   "blocks": [
+    "P7.2"
+   ],
+   "scopeShaping": false
+  },
+  {
+   "question": "How should the browser sign-in guarantee a fresh account choice?",
+   "why": "iOS ruled an ephemeral browser per sign-in (#379); on Android ephemeral Custom Tabs are not universal.",
+   "options": [
+    "Auth Tab where available, ephemeral Custom Tab otherwise",
+    "Add prompt=select_account to native starts on the server",
+    "Both"
+   ],
+   "recommended": "Auth Tab or ephemeral Custom Tab, with server prompt=select_account only if a device test shows a remembered account",
+   "blocks": [
+    "P4.1"
+   ],
+   "scopeShaping": false
+  },
+  {
+   "question": "What do feature flags read while offline?",
+   "why": "iOS reads them as false offline and has an open issue (#145); house rule is memory-only from a fresh /me.",
+   "options": [
+    "Off until a fresh /me (iOS today)",
+    "Last fresh value held in memory for the process lifetime",
+    "Persist the last fresh value per user"
+   ],
+   "recommended": "Off on a cold offline start, last fresh value kept in memory for the process lifetime; align with the owner's #145 ruling",
+   "blocks": [
+    "P4.3"
+   ],
+   "scopeShaping": false
+  },
+  {
+   "question": "Password-only accounts: a link-out to the web, or native password sign-in?",
+   "why": "Native sign-in offers Google and Entra; a credential-only account otherwise reaches a dead end.",
+   "options": [
+    "Bulgarian link-out to the web",
+    "Add a native password flow (server and app work)"
+   ],
+   "recommended": "Link-out to the web",
+   "blocks": [
+    "P4.4"
+   ],
+   "scopeShaping": true
+  },
+  {
+   "question": "Should ResponseCache be encrypted at rest on Android?",
+   "why": "Decrypted Epic-B fields (lessor names, farm ids) land on disk on a phone that may be lost or sold.",
+   "options": [
+    "Encrypt with a Keystore AES-GCM key",
+    "Plain files in app-private storage like iOS"
+   ],
+   "recommended": "Encrypt with a Keystore key",
+   "blocks": [
+    "P4.6"
+   ],
+   "scopeShaping": false
+  },
+  {
+   "question": "Crash reporting: Sentry EU like iOS, or Firebase Crashlytics?",
+   "why": "Parity of scrubbing rules and one dashboard versus Firebase's Android integration.",
+   "options": [
+    "Sentry EU, scrubbed, release-only DSN",
+    "Firebase Crashlytics"
+   ],
+   "recommended": "Sentry EU",
+   "blocks": [
+    "P5.4"
+   ],
+   "scopeShaping": false
+  },
+  {
+   "question": "Distribution to devices without Google Play services?",
+   "why": "No FCM and no ML Kit scanner there; supporting them changes push and scanning design.",
+   "options": [
+    "Play only, degrade gracefully",
+    "Also publish an APK outside Play"
+   ],
+   "recommended": "Play only, degrade gracefully, decide again after the P1.6 measurement",
+   "blocks": [
+    "P10.1",
+    "P13.4"
+   ],
+   "scopeShaping": true
+  },
+  {
+   "question": "Orthophoto on Android: same rule as iOS (internal and closed tracks only until the МЗХ licence)?",
+   "why": "The licence status decides whether any production build may show it.",
+   "options": [
+    "Internal and closed tracks only until the licence",
+    "Hide on Android until the licence"
+   ],
+   "recommended": "Same rule as iOS",
+   "blocks": [
+    "P11.5"
+   ],
+   "scopeShaping": false
+  },
+  {
+   "question": "Weather source for Android?",
+   "why": "Open-Meteo's free tier is non-commercial; iOS uses WeatherKit, which Android does not have.",
+   "options": [
+    "Server weather endpoint",
+    "Open-Meteo commercial plan from the client",
+    "Open-Meteo free tier"
+   ],
+   "recommended": "Server weather endpoint",
+   "blocks": [
+    "P12.3"
+   ],
+   "scopeShaping": true
+  },
+  {
+   "question": "Ship report-and-block on Android although iOS has none?",
+   "why": "Play's user-generated-content policy requires both for apps with messaging and channels.",
+   "options": [
+    "Yes, before any release with messaging",
+    "No"
+   ],
+   "recommended": "Yes",
+   "blocks": [
+    "P14.7"
+   ],
+   "scopeShaping": true
+  },
+  {
+   "question": "Assistant background keep-alive on Android?",
+   "why": "Android limits background work; a foreground service needs a declared type and a notification.",
+   "options": [
+    "No foreground service; resume the answer from the server on return",
+    "Short foreground service while streaming"
+   ],
+   "recommended": "No foreground service",
+   "blocks": [
+    "P16.2"
+   ],
+   "scopeShaping": false
+  },
+  {
+   "question": "Per-platform kill switch?",
+   "why": "Flags are per user and the 426 gate is per contract, so there is no way to stop only Android builds.",
+   "options": [
+    "Rely on halting the Play rollout and the contract floor",
+    "Add a per-platform minimum version to the 426 gate"
+   ],
+   "recommended": "Rely on the rollout halt and the contract floor; add the server floor only if needed",
+   "blocks": [
+    "P18.3"
+   ],
+   "scopeShaping": false
+  },
+  {
+   "question": "Should the web point Android visitors to the Play app (prefer_related_applications)?",
+   "why": "It decides whether the PWA install prompt is replaced on Android.",
+   "options": [
+    "related_applications listed, prefer false",
+    "prefer true"
+   ],
+   "recommended": "List the app, prefer false",
+   "blocks": [
+    "P18.3"
+   ],
+   "scopeShaping": true
+  },
+  {
+   "question": "Platform-farm consoles (access keys, overrides, promotions) on Android, or web-only?",
+   "why": "They serve one operator who also has the web.",
+   "options": [
+    "Build on Android",
+    "Web-only"
+   ],
+   "recommended": "Web-only unless the owner uses them on the phone",
+   "blocks": [
+    "P19.1"
+   ],
+   "scopeShaping": true
+  },
+  {
+   "question": "Map weather overlays on Android?",
+   "why": "iOS removed the full-screen wind map (2026-11-07); overlays remain on iOS.",
+   "options": [
+    "Build in P19",
+    "Leave out"
+   ],
+   "recommended": "Build in P19 after production",
+   "blocks": [
+    "P19.2"
+   ],
+   "scopeShaping": true
+  }
+ ],
+ "coverage": [
+  {
+   "slug": "api-core",
+   "feature": "APIClient transport, sessions and method family",
+   "placement": "P2.1",
+   "note": "A Hilt @Singleton ApiClient wrapping one base OkHttpClient and derived clients via newBuilder(): default callTimeout 15 s, document 90 s, SSE..."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Bearer auth and single-flight token refresh",
+   "placement": "P4.2",
+   "note": "TokenRefresher singleton guarded by a kotlinx.coroutines Mutex, implementing the same three-way RefreshDecision against the persisted pair (compare..."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Error envelope and status mapping",
+   "placement": "P2.3",
+   "note": "sealed class ApiError : Exception { NotSignedIn, NoFarmOpen, Conflict(current, expected), ClientTooOld, NotModified, Http(status, code, message..."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Retry-After parsing",
+   "placement": "P2.3",
+   "note": "Parse inside ErrorMapper: digits-only regex for delay-seconds with a 3600 cap."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Client headers and contract version (426 gate)",
+   "placement": "P2.1",
+   "note": "Header stamping lands in P2.1; the contract number is raised only by the decode-gating test in P2.6 and 426 is verified against a local floor."
+  },
+  {
+   "slug": "api-core",
+   "feature": "FarmPath tenant scoping",
+   "placement": "P2.2",
+   "note": "object FarmPath reading an ActiveFarm StateFlow snapshot."
+  },
+  {
+   "slug": "api-core",
+   "feature": "URL building and percent-encoding",
+   "placement": "P2.2",
+   "note": "Build every URL with okhttp3.HttpUrl.Builder: addPathSegment() for raw ids (encodes once) and addQueryParameter() for raw values."
+  },
+  {
+   "slug": "api-core",
+   "feature": "NoURLCache (no HTTP disk cache)",
+   "placement": "P2.1",
+   "note": "OkHttp cache(null) and Coil memory-only; guard bans Cache( construction."
+  },
+  {
+   "slug": "api-core",
+   "feature": "ResponseCache (user+farm keyed on-disk cache)",
+   "placement": "P4.6",
+   "note": "Encrypted at rest with a Keystore key; allowlist excludes messaging, admin, /leases and /reports/rent-roll."
+  },
+  {
+   "slug": "api-core",
+   "feature": "CachedResource and LoadState (cache-first reads, conditional GET)",
+   "placement": "P4.6",
+   "note": "A CachedResource<T> helper returning Flow<LoadState<T>> (emit cached as Stale, then network result), with the same scope-capture, decode-before-write..."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Write outcome classification and IdempotentRetry",
+   "placement": "P6.1",
+   "note": "Map IOException subclasses to the same allow-list (UnknownHostException, ConnectException, NoRouteToHostException, plus a ConnectivityManager 'no..."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Offline outbox store (PendingOperations)",
+   "placement": "P6.2",
+   "note": "Mirror the file-per-op design in context.filesDir/outbox (credential-encrypted, not purgeable, excluded from Auto Backup) or a Room table with the..."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Outbox drain, stop rules and conflict resolution (OutboxStore)",
+   "placement": "P6.2",
+   "note": "OutboxStore singleton exposing StateFlow<List<PendingOperation>> filtered by owner."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Rate-limit pause (RateLimitGate / RateLimitPause)",
+   "placement": "P2.3",
+   "note": "RateLimitGate as a pure Kotlin function."
+  },
+  {
+   "slug": "api-core",
+   "feature": "OutboxBanner (global queue status)",
+   "placement": "P6.3",
+   "note": "Shows pending, blocked-of-pending and lost; WorkManager re-enqueue on boot, start and token refresh lands in the same subphase."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Decoder tolerance (LenientDecodable enums, lenient /me)",
+   "placement": "P2.4",
+   "note": "A generic LenientEnumSerializer<T> (KSerializer) that maps unknown/null to an UNKNOWN entry case-insensitively."
+  },
+  {
+   "slug": "api-core",
+   "feature": "WireDecimal (exact decimals on the wire and in input)",
+   "placement": "P2.4",
+   "note": "A WireDecimal KSerializer over java.math.BigDecimal decoding from JsonPrimitive content (string or number) without Double."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Wire strings and instants (RecordedString, BgDate.parseInstant, RichText)",
+   "placement": "P2.4",
+   "note": "Kotlin extension String?.recorded()."
+  },
+  {
+   "slug": "api-core",
+   "feature": "PagedResponse and keyset pagination",
+   "placement": "P2.4",
+   "note": "A PagedResponse<T> with a custom deserializer (rows|items, throw on neither) and a Paging 3 PagingSource or a simple keyset pager per screen."
+  },
+  {
+   "slug": "api-core",
+   "feature": "CurrentUser, MeAPI and CurrentUserStore (/api/auth/me)",
+   "placement": "P4.3",
+   "note": "CurrentUserRepository exposing StateFlow<CurrentUser?>."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Feature flags (memory-only, fresh /me only)",
+   "placement": "P4.3",
+   "note": "Memory-only from a fresh /me; offline semantics decided by an open question (iOS #145 still open)."
+  },
+  {
+   "slug": "api-core",
+   "feature": "ActiveFarm, FarmStore and farm switching",
+   "placement": "P4.3",
+   "note": "FarmStore with a StateFlow<FarmState>."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Session lifecycle: reset, epoch, identity, revocation",
+   "placement": "P4.6",
+   "note": "SessionReset with a singleton-enumeration test; never refresh from a second process."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Session-state gates and root routing",
+   "placement": "P4.4",
+   "note": "A root AuthViewModel exposing a sealed AuthState StateFlow and a single top-level NavHost switching graphs per state."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Live updates (SSE /api/me/stream) and event-stream transport",
+   "placement": "P6.5",
+   "note": "okhttp-sse EventSources on the 60 s-read-timeout client, wrapped in a callbackFlow."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Documents and uploads (postForDocument/getForDocument, multipart)",
+   "placement": "P6.4",
+   "note": "OkHttp MultipartBody with the same field ordering."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Offline prefetch",
+   "placement": "P6.5",
+   "note": "A Prefetcher launched in an application CoroutineScope on ON_START after currentUser.settled()."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Push notifications (registration, permission, link routing)",
+   "placement": "P10.1",
+   "note": "Needs agri-saas FCM transport (P1.3, P1.4)."
+  },
+  {
+   "slug": "api-core",
+   "feature": "UserMessage (Bulgarian error copy)",
+   "placement": "P2.3",
+   "note": "A UserMessage object with the same ordered resolution."
+  },
+  {
+   "slug": "api-core",
+   "feature": "App bootstrap and foreground lifecycle (AgrentApp)",
+   "placement": "P5.1",
+   "note": "Includes foreground /me refresh and outbox re-enqueue."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Route contract parity (RouteContractTests)",
+   "placement": "P2.5",
+   "note": "Keep path templates as constants in an api package."
+  },
+  {
+   "slug": "api-core",
+   "feature": "Endpoint catalogue",
+   "placement": "P2.5",
+   "note": "Catalogue is walked by RouteContractTest."
+  },
+  {
+   "slug": "locations",
+   "feature": "Blocks list («Карта» tab) and block deep link",
+   "placement": "P7.3",
+   "note": "A Compose LazyColumn screen over a ViewModel exposing StateFlow<LoadState<List<Location>>>."
+  },
+  {
+   "slug": "locations",
+   "feature": "Block parcel map screen (ParcelMapView hub)",
+   "placement": "P7.3",
+   "note": "A Compose screen with the map composable on top and a LazyColumn below."
+  },
+  {
+   "slug": "locations",
+   "feature": "Map engine: overlay stack, camera commands, labels, remount rules (SatelliteParcelMap)",
+   "placement": "P7.2",
+   "note": "One wrapper composable; engine chosen by open question (MapLibre recommended)."
+  },
+  {
+   "slug": "locations",
+   "feature": "Parcel geometry, bounds, geodesic area, hit-testing (pure maths)",
+   "placement": "P7.1",
+   "note": "A pure Kotlin/JVM module with no Android dependencies."
+  },
+  {
+   "slug": "locations",
+   "feature": "Vegetation index overlay (NDVI / NDMI / NDRE / GNDVI / EVI) with legend and explainer",
+   "placement": "P11.4",
+   "note": "A RasterSource (MapLibre) or TileOverlay/TileProvider (Google) fed by a dedicated OkHttp client: cache=null, ClientHeader interceptor, NO auth..."
+  },
+  {
+   "slug": "locations",
+   "feature": "Orthophoto mode with physical blocks (ФБ), labels and coverage",
+   "placement": "P11.5",
+   "note": "Behind agro.orthophoto; internal and closed tracks only until the МЗХ licence is confirmed."
+  },
+  {
+   "slug": "locations",
+   "feature": "Parcel tap, overlap chooser and target/focus walk",
+   "placement": "P7.4",
+   "note": "Use the map click listener, but hit-test in our own Kotlin even-odd code rather than SDK feature queries, so results match iOS exactly, holes included."
+  },
+  {
+   "slug": "locations",
+   "feature": "Device location and «Намирате се в» (standing-in)",
+   "placement": "P7.4",
+   "note": "Computed on the phone only; a guard keeps location out of request bodies."
+  },
+  {
+   "slug": "locations",
+   "feature": "Cadastre number search (farm + national КАИС + ФБ prefix)",
+   "placement": "P11.3",
+   "note": "Port CadastreQuery as pure Kotlin."
+  },
+  {
+   "slug": "locations",
+   "feature": "«Парцели в блока» and ФБ имоти (cadastral parcels within a field or physical block)",
+   "placement": "P11.3",
+   "note": "Reuse the shared map composable in a static or small mode, with click-to-coordinate plus our own even-odd test."
+  },
+  {
+   "slug": "locations",
+   "feature": "Parcel owners (cadastral ownership of an имот)",
+   "placement": "P11.3",
+   "note": "A ViewModel with a bounded retry loop."
+  },
+  {
+   "slug": "locations",
+   "feature": "Parcel nickname / rename",
+   "placement": "P11.1",
+   "note": "A ModalBottomSheet with an OutlinedTextField and a character counter."
+  },
+  {
+   "slug": "locations",
+   "feature": "Parcel screen: archive of seasons, operations and weeds with independent paging",
+   "placement": "P11.1",
+   "note": "One ParcelScreenViewModel holding three section states, each with items, nextCursor and exhausted, plus the cache-first summary."
+  },
+  {
+   "slug": "locations",
+   "feature": "Crop season / yield / weed observation create, edit and delete with undo",
+   "placement": "P11.2",
+   "note": "Use ModalBottomSheets with confirmed dismissal."
+  },
+  {
+   "slug": "locations",
+   "feature": "Parcel comments and parcel notes",
+   "placement": "P11.2",
+   "note": "Share a cache-first repository between the card and the list screen."
+  },
+  {
+   "slug": "locations",
+   "feature": "Parcel tasks card and list («Текущи» / «Архив»)",
+   "placement": "P9.1",
+   "note": "Built with the tasks list it summarises."
+  },
+  {
+   "slug": "locations",
+   "feature": "Spatial boundary import (shapefile .zip / KML / KMZ / GeoJSON)",
+   "placement": "P11.6",
+   "note": "Pick with ActivityResultContracts.OpenDocument() and mime types..."
+  },
+  {
+   "slug": "locations",
+   "feature": "Offline warming of blocks and parcels",
+   "placement": "P7.5",
+   "note": "Use ProcessLifecycleOwner ON_START to launch a sequential coroutine on an application scope, or a unique expedited WorkManager job."
+  },
+  {
+   "slug": "locations",
+   "feature": "Bundled Bulgaria oblast map (BulgariaMap) for Exchange",
+   "placement": "P14.2",
+   "note": "Bundled asset used by the exchange region map."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Journal list (Земеделски дневник)",
+   "placement": "P4.7",
+   "note": "Read-only real-data slice closes the identity phase; writes arrive in P8."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Journal filters",
+   "placement": "P8.1",
+   "note": "ModalBottomSheet with draft state hoisted in the ViewModel."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Journal entry detail",
+   "placement": "P4.7",
+   "note": "Read-only in P4.7; corrections in P8.4."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Journal row removal with undo",
+   "placement": "P8.1",
+   "note": "SwipeToDismissBox (end-to-start, threshold that never auto-commits) + AlertDialog + Snackbar-like undo bar."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Farm record PDF (Дневник на стопанството)",
+   "placement": "P8.5",
+   "note": "Separate OkHttp client/call timeout for document requests."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Treatment map («Виж на картата»)",
+   "placement": "P8.5",
+   "note": "Compose map composable from the app-wide map decision (polygons with holes, framing)."
+  },
+  {
+   "slug": "field-work",
+   "feature": "New treatment flow: fields step (Ново мероприятие)",
+   "placement": "P8.2",
+   "note": "Full-screen dialog/nav graph with 4 destinations (fields, place, check, saved)."
+  },
+  {
+   "slug": "field-work",
+   "feature": "New treatment flow: place step (crop and parcels)",
+   "placement": "P8.2",
+   "note": "Map composable from the app map platform."
+  },
+  {
+   "slug": "field-work",
+   "feature": "New treatment flow: check step («Проверка»)",
+   "placement": "P8.3",
+   "note": "Pure TreatmentCheck.lines(draft, place) Kotlin function with the same unit conversions."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Treatment / activity save (TreatmentAttempt) and saved screen",
+   "placement": "P8.3",
+   "note": "Port TreatmentAttempt as a pure state machine with injected send/landing/enqueue seams (JVM-testable)."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Finish or abandon an unfinished treatment",
+   "placement": "P8.4",
+   "note": "Reuse the TreatmentAttempt send path with a resuming body."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Treatment correction («Коригирай»)",
+   "placement": "P8.4",
+   "note": "Kotlin diff function producing a JsonObject with explicit JsonNull for cleared keys (do not rely on encodeDefaults/explicitNulls globals)."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Activity correction",
+   "placement": "P8.4",
+   "note": "Share the correction scaffolding with treatment correction."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Offline outbox core (PendingOperations + OutboxStore + banner)",
+   "placement": "P6.2",
+   "note": "Same mechanism as the api-core outbox rows; field-work naming kept for coverage."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Tasks list (Задачи)",
+   "placement": "P9.1",
+   "note": "LazyColumn with SwipeToDismissBox."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Task detail",
+   "placement": "P9.1",
+   "note": "Compose screen with sections."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Task completion («Завърши задачата»)",
+   "placement": "P9.3",
+   "note": "ModalBottomSheet."
+  },
+  {
+   "slug": "field-work",
+   "feature": "New task («Нова задача», two steps)",
+   "placement": "P9.2",
+   "note": "Two-destination nav flow."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Edit task («Редактирай задачата»)",
+   "placement": "P9.2",
+   "note": "Kotlin Patch encoder with tri-state fields (Unchanged/Cleared/Set) serialised by hand so absent vs null is explicit."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Task comments («Коментари»)",
+   "placement": "P9.3",
+   "note": "OutlinedTextField + IconButton (48dp)."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Task removal (single, swipe with undo)",
+   "placement": "P9.3",
+   "note": "Shared application-scoped undo-removal coordinator."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Task bulk removal",
+   "placement": "P9.3",
+   "note": "Selection state in ViewModel."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Field operation line marks («Земеделска операция»)",
+   "placement": "P9.4",
+   "note": "Port FieldOperationRules as pure Kotlin (rows, actions, progress, failure classification, reloadNeeded) and FieldOperationStore with injected..."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Assignable users picker",
+   "placement": "P9.2",
+   "note": "Built with the new-task flow that first needs it."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Machines fleet («Машини»)",
+   "placement": "P17.4",
+   "note": "repeatOnLifecycle(STARTED) polling loop in the screen's ViewModel."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Machine day (route and worked parcels)",
+   "placement": "P17.4",
+   "note": "DatePicker constrained to past dates computed in ZoneId Europe/Sofia."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Add tracker («Нов тракер»)",
+   "placement": "P17.4",
+   "note": "Pure Imei.isValid Luhn in Kotlin."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Task machines section",
+   "placement": "P17.4",
+   "note": "Section composable with its own small store."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Machine deep link from alert push",
+   "placement": "P17.4",
+   "note": "Needs the machine screens, so it lands with machines rather than with push."
+  },
+  {
+   "slug": "field-work",
+   "feature": "Mechanisator home («Моите задачи»)",
+   "placement": "P9.5",
+   "note": "One screen; no social surfaces for mechanisators (OD5)."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Design tokens vendored from agri-saas, hash-checked",
+   "placement": "P3.1",
+   "note": "Add a Kotlin emitter to agri-saas generate-tokens.mjs that reuses the SAME CASCADE constant and emits design/Tokens.kt: an object AgrentColor with..."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Palette: semantic colour roles with measured contrast",
+   "placement": "P3.1",
+   "note": "Create bg.agrent.design.Palette, an object whose roles are read through a CompositionLocal (LocalAgrentTheme) that resolves to the active arm."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Theme picker (Автоматично / Светла / Тъмна) and «Слънце» high contrast",
+   "placement": "P3.1",
+   "note": "Mechanism and «Слънце» from LIGHT in P3.1; the picker UI sits in Admin (P17.2) per the iOS ruling."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Solid chrome: opaque top bar and tab bar",
+   "placement": "P3.3",
+   "note": "Build an AgrentTopAppBar wrapper around Material3 TopAppBar with containerColor and scrolledContainerColor BOTH set to Palette.Surface.page, so the..."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Typography and accessibility-size rows (AdaptiveRow, MetaRow, MetaSeparator, CategoryChip)",
+   "placement": "P3.2",
+   "note": "Write an AgrentTypography object that maps each iOS text style to a sp-based Material3 TextStyle, with a mapping table recorded in DESIGN.md."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Bulgarian text rendering: letterforms, soft hyphens, plurals, currency words, area units",
+   "placement": "P3.2",
+   "note": "Set LocaleList(\"bg\") on every TextStyle, plus a per-app locale via AppCompatDelegate.setApplicationLocales(\"bg\") and res/xml/locales_config.xml."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "BgDate: one formatter and parser for every date",
+   "placement": "P3.2",
+   "note": "Write `object BgDate` on java.time (native at minSdk 26) with Locale.forLanguageTag(\"bg-BG\") passed explicitly to every DateTimeFormatter, standalone..."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "CommodityName: Bulgarian names for commodity slugs and free-text crops",
+   "placement": "P3.2",
+   "note": "Write a pure Kotlin `object CommodityName` and port CommodityNameTests verbatim."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Spoken names: A11y.Spoken vocabulary and Bulgarian-first accessible rows",
+   "placement": "P3.2",
+   "note": "Android has no accessibilityInputLabels."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "UserMessage and RefusalText: Bulgarian error and refusal copy",
+   "placement": "P3.3",
+   "note": "Model failures as a sealed ApiFailure (Server(status, code, message, retryAfter), Transport(IOException), Decoding(SerializationException), TooOld)."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "State views: error, empty, refusal, withheld and stale",
+   "placement": "P3.3",
+   "note": "Write ErrorState, EmptyState, RefusalNote, WithheldNote and ScrollableState composables."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Form and list chrome: PageForm, FieldRow, MenuPicker, PagePicker, SearchField, ComposerField, ChoiceRow",
+   "placement": "P3.4",
+   "note": "Compose has no Form, so build the set in bg.agrent.design.form: PageForm (LazyColumn on Surface.formPage), FormSection (card on Surface.card with..."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Floating back/close disc and scroll-hidden corner chrome",
+   "placement": "P3.3",
+   "note": "System back (gesture plus predictive back, with android:enableOnBackInvokedCallback=\"true\" and PredictiveBackHandler/BackHandler) replaces the edge..."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Screen create action and prominent button",
+   "placement": "P3.4",
+   "note": "Place the action as the last item in AgrentTopAppBar's actions slot, and do not add a FAB, per the ruling (an open question if Material conventions..."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Write-feedback haptics",
+   "placement": "P3.4",
+   "note": "Write `object WriteFeedback` using View.performHapticFeedback(HapticFeedbackConstants.CONFIRM / REJECT) on API 30+."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Chart scrubbing and axis label scaling",
+   "placement": "P3.6",
+   "note": "AgrentChart wrapper over Vico; the iOS #724 scrubbing ratchet becomes a guard."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Bottom tab bar: AppSurface and BottomTabsStore, synced with web and server",
+   "placement": "P5.2",
+   "note": "Resolve, clamp to 5, Начало pinned first, unknown ids preserved."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "«Долна лента» tab customiser",
+   "placement": "P5.2",
+   "note": "Use a LazyColumn with drag reordering (a small library such as sh.calvin.reorderable, or a hand-rolled detectDragGesturesAfterLongPress), with..."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Hamburger menu (AppMenu) with four nested groups",
+   "placement": "P5.3",
+   "note": "A navigationIcon IconButton (Icons.Default.Menu, contentDescription «Меню») opens either a ModalNavigationDrawer or a ModalBottomSheet with..."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Router, routes and per-tab stacks (AppRouter, AppRoute, RoutedStack)",
+   "placement": "P5.1",
+   "note": "Use Navigation-Compose 2.8+ type-safe routes: `@Serializable sealed interface AppRoute` with the same cases."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Push links and PushInbox",
+   "placement": "P10.1",
+   "note": "PushInbox holds taps that arrive before the shell is ready."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Public farm deep link /f/{handle}",
+   "placement": "P14.3",
+   "note": "App Link needs agri-saas assetlinks.json (P1.2)."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Main shell: launch order, auth routing, tab view and foreground lifecycle",
+   "placement": "P5.1",
+   "note": "Single activity (MainActivity, singleTask, as in the skeleton)."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "UI-test fixture seam (UITestSeam, FixtureURLProtocol, FixtureCatalogue), Debug-only",
+   "placement": "P3.5",
+   "note": "Debug source set only; release APK dex check with positive control."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Accessibility screenshot harness (A11yShots)",
+   "placement": "P3.5",
+   "note": "Roborazzi; network denied during runs so nothing fires."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Crash reporting (Sentry, scrubbed, release-only DSN)",
+   "placement": "P5.4",
+   "note": "Sentry EU, scrubbed, release-only DSN."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Usage events (fixed-vocabulary telemetry)",
+   "placement": "P5.4",
+   "note": "An app-scoped UsageEvents object with an in-memory per-farm buffer guarded by a Mutex."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "Logging (Log, LoggablePath, Trace)",
+   "placement": "P2.2",
+   "note": "Path-safe logging is needed by the transport, so it moves to P2.2."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "App version and admin Diagnostics screen",
+   "placement": "P5.4",
+   "note": "Read BuildConfig.VERSION_NAME and VERSION_CODE."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "In-app browser",
+   "placement": "P5.3",
+   "note": "Use androidx.browser CustomTabsIntent (already a dependency for PKCE) with setDefaultColorSchemeParams toolbar=Surface.bar and setShareState."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "«Предстои» placeholder",
+   "placement": "P5.3",
+   "note": "A ComingSoonScreen composable using EmptyState, routed for any AppSurface or AppRoute not yet built during the phased port."
+  },
+  {
+   "slug": "shell-design",
+   "feature": "House CI guards ported to Android (Lint, Detekt, Konsist, workflow steps)",
+   "placement": "P0.2",
+   "note": "Framework and first guards in P0.2; each later subphase adds its guard with a positive control."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Sign-in screen and browser sign-in (Google, Microsoft Entra) over PKCE",
+   "placement": "P4.1",
+   "note": "Auth Tab or ephemeral Custom Tab with PKCE S256; prompt=select_account server fallback if needed."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Sign in with Apple",
+   "placement": "out-of-scope",
+   "note": "Sign in with Apple removed from the Android roadmap (owner, 2026-12-10)."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Second factor at Apple sign-in",
+   "placement": "out-of-scope",
+   "note": "Sign in with Apple removed from the Android roadmap (owner, 2026-12-10)."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Per-farm second factor",
+   "placement": "P4.4",
+   "note": "A process-wide StateFlow<OwedFactor?> raised by the API layer when it sees 403 MFA_REQUIRED for the open slug."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Access-key gate (invitation codes, NOT passkeys)",
+   "placement": "P4.4",
+   "note": "Only МЕХАНИЗАТОР enters without a key (2026-12-08)."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Terms acceptance",
+   "placement": "P4.4",
+   "note": "A Compose screen with the terms URL resolved against the base URL and opened in a Custom Tab, then the accept call."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Suspended account screen",
+   "placement": "P4.4",
+   "note": "A Compose screen driven by AuthState.Suspended(erasesAt)."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Deletion pending and restore",
+   "placement": "P4.4",
+   "note": "A Compose screen for AuthState.DeletionPending(erasesAt), with dates formatted through the Kotlin BgDate port."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Account deletion request",
+   "placement": "P17.1",
+   "note": "Play also requires the web deletion path from P1.5."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Sign-out, session reset and server revoke",
+   "placement": "P4.6",
+   "note": "One SessionReset object that every per-user singleton or Hilt @Singleton registers with."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Token storage, session identity and refusal notices",
+   "placement": "P4.1",
+   "note": "Keystore AES-GCM; EncryptedSharedPreferences is deprecated and not used."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Current user (/me), feature flags and per-farm role",
+   "placement": "P4.3",
+   "note": "A UserRepository exposing StateFlow<CurrentUser?>, with kotlinx.serialization ignoreUnknownKeys=true and coerceInputValues for unknown enum values."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Multi-farm resolution and switching",
+   "placement": "P4.3",
+   "note": "A FarmRepository with a StateFlow<FarmState>, using a DataStore key per user id for the remembered farm."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Profile page (Профил)",
+   "placement": "P17.1",
+   "note": "A Compose LazyColumn page."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Account picture (upload, remove, display)",
+   "placement": "P17.1",
+   "note": "Use ActivityResultContracts.PickVisualMedia (Photo Picker, no permission)."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Farm creation wizard",
+   "placement": "P17.1",
+   "note": "Until P17.1 a user with no farm sees a link to the web."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Admin index and theme",
+   "placement": "P17.2",
+   "note": "A Compose screen reached from the app menu."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Members and invitations",
+   "placement": "P17.2",
+   "note": "A LazyColumn with SwipeToDismissBox (no full-swipe commit."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Farm profile (Стопанство) view and edit",
+   "placement": "P17.3",
+   "note": "An If-Match header from the loaded version, and a full-replace body serialised with explicitNulls=true."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Public farm profile (brand, handle, consent, publication, share card)",
+   "placement": "P17.3",
+   "note": "Compose screens."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Access keys administration (platform farm)",
+   "placement": "P19.1",
+   "note": "Platform farm only; may be ruled web-only."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Agro-calendar overrides (platform farm)",
+   "placement": "P19.1",
+   "note": "Platform farm only; may be ruled web-only."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Platform market-price overrides (Цени)",
+   "placement": "P19.1",
+   "note": "Platform farm only; may be ruled web-only."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Diagnostics",
+   "placement": "P5.4",
+   "note": "Same screen as shell-design App version and Diagnostics."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Notifications list (Известия)",
+   "placement": "P10.2",
+   "note": "A Compose list with an optimistic read state."
+  },
+  {
+   "slug": "identity-admin",
+   "feature": "Push registration, permission and tap routing",
+   "placement": "P10.1",
+   "note": "Needs agri-saas FCM transport."
+  },
+  {
+   "slug": "market",
+   "feature": "Calculator overview (farm figures, crop scope, refusals, benchmarks)",
+   "placement": "P13.1",
+   "note": "Compose screen backed by a ViewModel exposing StateFlow<LoadState<CalculatorPayload>> through a shared CachedResource repository (OkHttp with no HTTP..."
+  },
+  {
+   "slug": "market",
+   "feature": "Costs list & exact summary («Разходи»)",
+   "placement": "P13.1",
+   "note": "Repository returning CostPage(items, totalCount?, truncated) and CostSummary (Long minor units)."
+  },
+  {
+   "slug": "market",
+   "feature": "Cost breakdown & charts",
+   "placement": "P13.2",
+   "note": "Compose charts: Vico (compose-m3) or a small custom Canvas bar chart, with pointerInput drag gestures for the scrub reading and semantics {..."
+  },
+  {
+   "slug": "market",
+   "feature": "New cost: crop sheet («Нов разход» per crop)",
+   "placement": "P13.3",
+   "note": "ModalBottomSheet or full-screen dialog form."
+  },
+  {
+   "slug": "market",
+   "feature": "New cost: overhead sheet («Общи», farm-wide)",
+   "placement": "P13.3",
+   "note": "A shared CostSheet composable with crop and overhead variants over one ViewModel."
+  },
+  {
+   "slug": "market",
+   "feature": "Invoice scan & review («Сканирай фактура» -> «От фактура»)",
+   "placement": "P13.4",
+   "note": "ML Kit Document Scanner with a Photo Picker fallback for devices without Play services."
+  },
+  {
+   "slug": "market",
+   "feature": "Cost delete with undo (swipe)",
+   "placement": "P13.3",
+   "note": "SwipeToDismissBox plus an AlertDialog, then a Snackbar with an «Отмени» action and SnackbarDuration.Indefinite driven by a coroutine timer: 5 s..."
+  },
+  {
+   "slug": "market",
+   "feature": "Cost reset («Нулирай» all costs)",
+   "placement": "P13.3",
+   "note": "Reuse the undo-snackbar commit pattern."
+  },
+  {
+   "slug": "market",
+   "feature": "Insurance premium preview & lead (FarmRisk)",
+   "placement": "P13.6",
+   "note": "Preview figures come from the server in cents and basis points; lead unfired until the owner sends."
+  },
+  {
+   "slug": "market",
+   "feature": "Exchange board: listings, search, paging, tonnage filter («Обяви»)",
+   "placement": "P14.1",
+   "note": "Compose LazyColumn with a hand-rolled keyset pager (no Paging 3 needed."
+  },
+  {
+   "slug": "market",
+   "feature": "Exchange region map & oblast filter",
+   "placement": "P14.2",
+   "note": "Reuse the same JSON asset (copy it into assets/)."
+  },
+  {
+   "slug": "market",
+   "feature": "Board farm search (farm directory folded into the board)",
+   "placement": "P14.2",
+   "note": "coroutineScope { regions.map { async { fetch(it) } }.awaitAll() } then merge and de-duplicate by handle."
+  },
+  {
+   "slug": "market",
+   "feature": "Listing detail",
+   "placement": "P14.3",
+   "note": "Navigation Compose destination listing/{id} with type-safe routes."
+  },
+  {
+   "slug": "market",
+   "feature": "New listing («Нова обява», publish as farm)",
+   "placement": "P14.4",
+   "note": "Unfired until the owner's first real listing."
+  },
+  {
+   "slug": "market",
+   "feature": "Edit listing (full replacement with concurrency check)",
+   "placement": "P14.4",
+   "note": "Use kotlinx.serialization with encodeDefaults=true and explicitNulls=true for this DTO only."
+  },
+  {
+   "slug": "market",
+   "feature": "Listing custody: fulfil / withdraw",
+   "placement": "P14.4",
+   "note": "A pure state machine (status -> allowed actions) with unit tests ported from ListingCustodyTests."
+  },
+  {
+   "slug": "market",
+   "feature": "My listings («Моите обяви»)",
+   "placement": "P14.4",
+   "note": "LazyColumn tab content refreshed on resume (LifecycleResumeEffect)."
+  },
+  {
+   "slug": "market",
+   "feature": "My inquiries («Моите заявки», read-only)",
+   "placement": "P14.4",
+   "note": "Read-only; inquiry-create stays removed (2026-10-01)."
+  },
+  {
+   "slug": "market",
+   "feature": "Exchange messaging: inbox & unread badge («Съобщения»)",
+   "placement": "P14.6",
+   "note": "Poll with a lifecycle-aware coroutine (repeatOnLifecycle(STARTED)) and a delay that honours Retry-After."
+  },
+  {
+   "slug": "market",
+   "feature": "Exchange messaging: conversation (send, retract, read, close, block)",
+   "placement": "P14.6",
+   "note": "A shared chat module (engine + transport interface) that both exchange threads and DMs plug into."
+  },
+  {
+   "slug": "market",
+   "feature": "Listing deep link from notifications",
+   "placement": "P14.3",
+   "note": "Navigation Compose deep links (navDeepLink) fed from FirebaseMessagingService notification intents (PendingIntent extras) into a single-activity..."
+  },
+  {
+   "slug": "market",
+   "feature": "Trends price chart («Тенденции», ZarnoBorsa source)",
+   "placement": "P13.5",
+   "note": "Vico line chart or a custom Canvas line with drag scrub."
+  },
+  {
+   "slug": "market",
+   "feature": "News feed & topic preferences («Новини»)",
+   "placement": "P13.5",
+   "note": "Paged LazyColumn plus FilterChips, a debounced (coalesced) PUT using a conflated Channel, and Custom Tabs for article links."
+  },
+  {
+   "slug": "market",
+   "feature": "Promotions list & lead («Оферти»)",
+   "placement": "P13.5",
+   "note": "Coil with an OkHttp client whose auth interceptor adds the bearer ONLY for the app host plus the /api/promotions/ path prefix (an allowlist checked..."
+  },
+  {
+   "slug": "market",
+   "feature": "Admin promotions console (platform farm)",
+   "placement": "P19.1",
+   "note": "Platform farm only; may be ruled web-only."
+  },
+  {
+   "slug": "market",
+   "feature": "Public farm page (/f/{handle}), share & deep link",
+   "placement": "P14.3",
+   "note": "Android App Links: an intent-filter with autoVerify for https://app.agrent.bg/f/*, which needs the server to publish /.well-known/assetlinks.json..."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Assistant launcher (floating button)",
+   "placement": "P16.1",
+   "note": "A Compose FloatingActionButton in a Scaffold slot."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Assistant sheet and streaming turn",
+   "placement": "P16.1",
+   "note": "Use OkHttp with okhttp-sse, or a hand-written line reader over a ResponseBody source exposed as a Kotlin Flow<AssistantEvent>, on its own..."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Provisional streamed answer and Markdown block rendering",
+   "placement": "P16.1",
+   "note": "Port AssistantStream and the block parser as pure Kotlin (JVM-testable), not a general Markdown library."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Assistant answer links",
+   "placement": "P16.2",
+   "note": "Write one route parser, shared by the assistant links, push links and app links, that maps a web path to a Navigation Compose destination."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Assistant proposals into entry forms",
+   "placement": "P16.2",
+   "note": "Decode the draft with kotlinx.serialization using a polymorphic or sealed decoder with lenient per-field defaults."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Assistant document download",
+   "placement": "P16.2",
+   "note": "Download into cacheDir/farm-record, check the %PDF magic bytes, and open the file through FileProvider with ACTION_VIEW."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Assistant promotions",
+   "placement": "P16.2",
+   "note": "Write a lossy list deserializer that skips bad elements (a custom KSerializer that decodes each element through runCatching)."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Assistant background keep-alive",
+   "placement": "P16.2",
+   "note": "Android approach decided by open question; recommended no foreground service, resume from the server."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Parcel risk analysis",
+   "placement": "P12.5",
+   "note": "Lives with the parcel risk card it explains."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Assistant memory — remembered points",
+   "placement": "P16.3",
+   "note": "Use a LazyColumn with SwipeToDismissBox and a Snackbar with an Undo action."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Past assistant conversations",
+   "placement": "P16.3",
+   "note": "Same screen as the memory points."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Channels directory and unread badges",
+   "placement": "P15.2",
+   "note": "A LazyColumn with stickyHeader groups and a Material3 SearchBar that searches on submit."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Channel feed",
+   "placement": "P15.2",
+   "note": "A LazyColumn with a keyset pager written by hand."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Channel thread, replies and resolved questions",
+   "placement": "P15.3",
+   "note": "A thread screen in Navigation Compose with its own ViewModel and keyset-after paging."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Channel composer and public display name",
+   "placement": "P15.3",
+   "note": "A ModalBottomSheet with confirmValueChange that refuses to hide while there is a draft."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Photo and voice-note posts",
+   "placement": "P15.4",
+   "note": "Use the Photo Picker (ActivityResultContracts.PickVisualMedia)."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Machine-written channel cards",
+   "placement": "P15.4",
+   "note": "A sealed Card type with a lenient decoder."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "«За Вас» (mentions and replies)",
+   "placement": "P15.5",
+   "note": "Same keyset pager and post row as the feed, with a channel-name header per row."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Channel search",
+   "placement": "P15.5",
+   "note": "Material3 SearchBar."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Channel permalinks and push deep links",
+   "placement": "P15.5",
+   "note": "FCM data message → PendingIntent with the web path → the shared route parser."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Channel morning digest opt-in",
+   "placement": "P15.5",
+   "note": "A Switch in a ListItem, with an optimistic StateFlow and a rollback that shows an AlertDialog."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "ChatKit shared chat engine",
+   "placement": "P14.5",
+   "note": "Separate Gradle module :chatkit, built first for exchange messaging."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Direct-message inbox merged into «Съобщения»",
+   "placement": "P15.1",
+   "note": "Merge two Flows (the exchange inbox and the DM inbox) in the inbox ViewModel with a pure merge function."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Direct-message conversation and requests",
+   "placement": "P15.1",
+   "note": "A DirectChatTransport implements the ported ChatTransport."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "DM conversation opener («Пиши»)",
+   "placement": "P15.1",
+   "note": "A small use case shared by both entry points, then navigate to the conversation destination."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Soil guide",
+   "placement": "P12.7",
+   "note": "Same screen as agronomy «Почва»."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Library «Вдъхновение»",
+   "placement": "P16.5",
+   "note": "A ResponseCache port with ETag (If-None-Match → 304)."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Documents list and preview",
+   "placement": "P16.4",
+   "note": "Download to noBackupFilesDir/preview or cacheDir, which is app-private and outside backups."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Document upload (scan, photo, file)",
+   "placement": "P16.4",
+   "note": "Use the ML Kit Document Scanner (GmsDocumentScanning, SCANNER_MODE_BASE with PDF output, or JPEG pages assembled with PdfDocument at the iOS size and..."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Documents retention, storage and Google Drive sync",
+   "placement": "P16.5",
+   "note": "Open authorizeUrl in a Custom Tab, ideally an ephemeral one if the browser supports it (androidx.browser 1.9+ ephemeral browsing is not always..."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Document delete with undo, and Drive copy",
+   "placement": "P16.4",
+   "note": "Run the undo timer in an application-scoped coroutine (not viewModelScope, or navigating away cancels the delete) with a NonCancellable commit."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Document to expenses (invoice read)",
+   "placement": "P13.4",
+   "note": "Shares the invoice review form with market invoice scan."
+  },
+  {
+   "slug": "social-ai-content",
+   "feature": "Report content and block a person (not on iOS)",
+   "placement": "P14.7",
+   "note": "Not on iOS; required by Play's user-generated-content policy before a public release with messaging."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Начало dashboard shell, block selection and order",
+   "placement": "P12.1",
+   "note": "NachaloScreen = LazyColumn of block items driven by a NachaloViewModel exposing one StateFlow<LoadState<T>> per block."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "News tape (rolling headlines) and news topics",
+   "placement": "P12.2",
+   "note": "A Compose custom Layout that measures one run of headlines and draws N copies, scrolled by a frame loop (withFrameNanos in a LaunchedEffect) at 26..."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Weather and rainfall cards on Начало, with the coarse place",
+   "placement": "P12.3",
+   "note": "Source decided by open question (server endpoint recommended over Open-Meteo free tier)."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Crop price tiles («Цени на моите култури»)",
+   "placement": "P12.2",
+   "note": "LazyVerticalGrid(2) inside the dashboard item (or a fixed two-column Row layout to avoid nested lazy lists)."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Campaign costs block («Разходи»)",
+   "placement": "P12.2",
+   "note": "Pure-Kotlin CampaignCosts calculator (campaign window, within(), per-decare, excluded currencies) with JVM unit tests ported one-to-one."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "МЗХ documents: Начало block, «МЗХ» page and AI key points («Обобщи»)",
+   "placement": "P12.4",
+   "note": "MzhRepository with the three calls."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "«В страната» national campaign progress",
+   "placement": "P12.2",
+   "note": "Small pure-Kotlin CampaignWords formatter with unit tests for grouping, decimal comma and minus sign."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Satellite field briefing block («Сателитно обобщение»)",
+   "placement": "P12.4",
+   "note": "Model with a sealed Absence type resolved by a pure function (unit-tested in the same order)."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Farm activity blocks: recent journal, my tasks, task trend, low stock, achievements",
+   "placement": "P12.1",
+   "note": "Single DashboardAg model with lenient enums and a WireDecimal serializer (BigDecimal from string)."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "«Риск по парцели» farm risk list",
+   "placement": "P12.5",
+   "note": "FarmRiskViewModel with a Job per block selection (cancel on change replaces the generation counter, but keep an explicit generation check before..."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Parcel risk card: readings, explanation, within-field spread, rain since the image",
+   "placement": "P12.5",
+   "note": "Port RiskExplanation, RiskWithinField and RainSince sentence builders as pure Kotlin objects with their XCTest cases translated to JUnit table tests..."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Risk trend over time («Във времето»)",
+   "placement": "P12.5",
+   "note": "Shared chart component must support per-segment series (a list of polylines) and explicit axis domains."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Insurance enquiry («Застраховай»): catalogue, premium preview, lead",
+   "placement": "P13.6",
+   "note": "Shares the insurance screens with market FarmRisk."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Weather sheet («Времето»)",
+   "placement": "P12.3",
+   "note": "WeatherRepository interface with an OpenMeteoWeatherSource (or ServerWeatherSource) implementation returning the same Now/Hour/Day/Alert value types."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Map weather overlays: wind particles, isobars, clouds",
+   "placement": "P19.2",
+   "note": "Deferred; the full-screen wind map was removed on iOS (2026-11-07)."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "«Календари» hub",
+   "placement": "P12.6",
+   "note": "A simple list screen in the menu's navigation graph."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Agronomic calendar: crops, windows, national figures, costs",
+   "placement": "P12.6",
+   "note": "kotlinx.serialization models with a lenient list serializer that skips undecodable elements."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "National benchmarks and «Подпомагане» support rates",
+   "placement": "P12.7",
+   "note": "Pure Kotlin BenchmarkWords and filters with ported tests."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Pest and disease thresholds",
+   "placement": "P12.7",
+   "note": "Expandable rows (AnimatedVisibility with semantics expand/collapse state)."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Soil guide («Почва»)",
+   "placement": "P12.7",
+   "note": "Server answer for МЕХАНИЗАТОР verified in P1.7."
+  },
+  {
+   "slug": "agronomy",
+   "feature": "Lunar calendar with farm frost/spray warnings",
+   "placement": "P12.6",
+   "note": "Two parallel loads (lunar + signals) with the signals failure isolated (runCatching -> unknown)."
+  }
+ ],
+ "serverWork": [
+  {
+   "change": "Kotlin emitter in scripts/generate-tokens.mjs reusing CASCADE («Слънце» inherits from LIGHT)",
+   "repo": "agri-saas",
+   "blocksSubphase": "P3.1",
+   "size": "S"
+  },
+  {
+   "change": "android-mirrored-copy.json plus a generalised mirrored-copy guard for server Bulgarian strings Android repeats",
+   "repo": "agri-saas",
+   "blocksSubphase": "P2.3",
+   "size": "S"
+  },
+  {
+   "change": "Rewrite docs/api-compatibility.md for two native clients sharing the 426 gate and contract number",
+   "repo": "agri-saas",
+   "blocksSubphase": "P2.6",
+   "size": "S"
+  },
+  {
+   "change": "prompt=select_account for native starts (only if the browser cannot be made ephemeral)",
+   "repo": "agri-saas",
+   "blocksSubphase": "P4.1",
+   "size": "S"
+  },
+  {
+   "change": "/.well-known/assetlinks.json route with upload and app-signing fingerprints, PUBLIC_PATH_EXACT entry and an Edge-crossing HTTP test",
+   "repo": "agri-saas",
+   "blocksSubphase": "P14.3",
+   "size": "S"
+  },
+  {
+   "change": "FCM schema: additive PushPlatform.ANDROID migration with shape CHECK, partial unique index on the token, registration schema arm {platform:'ANDROID', fcmToken}, spec and route inventory regenerated",
+   "repo": "agri-saas",
+   "blocksSubphase": "P10.1",
+   "size": "M"
+  },
+  {
+   "change": "FCM HTTP v1 sender, service-account secret with container recreate, one-person-per-token handover, person-push-send and tenant push for ANDROID, device counts in resolveDelivery",
+   "repo": "agri-saas",
+   "blocksSubphase": "P10.1",
+   "size": "L"
+  },
+  {
+   "change": "Web account-deletion path reachable without the app (Play requirement)",
+   "repo": "agri-saas",
+   "blocksSubphase": "P18.1",
+   "size": "M"
+  },
+  {
+   "change": "Privacy notice Android copy (OS version, weather source, FCM token) in both locales, and the «от настройките» export/deletion sentences corrected",
+   "repo": "agri-saas",
+   "blocksSubphase": "P10.3",
+   "size": "S"
+  },
+  {
+   "change": "Pin the web manifest id to '/tenants' before any Android/PWA coexistence work",
+   "repo": "agri-saas",
+   "blocksSubphase": "P18.3",
+   "size": "XS"
+  },
+  {
+   "change": "Web manifest related_applications and PWA self-unsubscribe once the app is in production",
+   "repo": "agri-saas",
+   "blocksSubphase": "P18.3",
+   "size": "S"
+  },
+  {
+   "change": "File issues for Android PWA blind spots: cross-session eviction detector disabled on Android; Background Sync registered only at enqueue and lastChance ignored",
+   "repo": "agri-saas (issues)",
+   "blocksSubphase": "P6.2",
+   "size": "XS"
+  },
+  {
+   "change": "Re-measure VAPID configuration and WEB push rows (web push never worked in production as of 2026-10-20)",
+   "repo": "agri-saas",
+   "blocksSubphase": "P10.4",
+   "size": "XS"
+  },
+  {
+   "change": "Google Drive connect accepting client 'android' for the native return",
+   "repo": "agri-saas",
+   "blocksSubphase": "P16.5",
+   "size": "S"
+  },
+  {
+   "change": "Server weather endpoint so the commercial weather source and its attribution live in one place (conditional on the weather ruling)",
+   "repo": "agri-saas",
+   "blocksSubphase": "P12.3",
+   "size": "M"
+  },
+  {
+   "change": "Verify the /knowledge/soil-guide answer for МЕХАНИЗАТОР and fix the gate if it diverges from iOS",
+   "repo": "agri-saas",
+   "blocksSubphase": "P12.7",
+   "size": "XS"
+  },
+  {
+   "change": "Per-platform minimum client version in the 426 gate (conditional on the kill-switch ruling)",
+   "repo": "agri-saas",
+   "blocksSubphase": "P18.3",
+   "size": "M"
+  },
+  {
+   "change": "https App Link auth redirect as an alternative to the custom scheme (optional)",
+   "repo": "agri-saas",
+   "blocksSubphase": "P4.1",
+   "size": "XS"
+  }
+ ],
+ "rationale": "The judges tied on totals (A 97, B 97, C 87): judge 1 chose A, judge 2 chose B. A is the base because both judges scored its risk ordering highest and judge 2's own grafts onto B are A's elements: a parallel server track from day one (P1), the guard framework before screens (P0.2), the scheme declared once in Gradle (P0.1), WritePolicy and the no-retry cost key (P6.1), seam details with a release-APK check (P3.5), the singleton-enumerating SessionReset test (P4.6), the closed-test clock started early (P0.3) and release audits plus a component gallery (P3.5, P18.2). Grafts from B that both judges valued: the identity phase ends on a real, read-only production journal (P4.7); the field core (treatments P8, tasks and mechanisator P9) moves directly after the outbox and the map platform, with map depth (P11), «Начало» and market after push; a pure-JVM :core module from P0.1; a numbered owner device script in every hardening subphase; a scope-shaping question on releasing after the field core and push (P10.3); and the PWA coexistence bundle (manifest id pin in P1.6, related_applications and self-unsubscribe in P18.3, App Links only for native screens). Grafts from C that one judge endorsed and I agree with: the PARITY.md ledger with iOS phase and PR columns and the weekly iOS re-diff (P0.4), because Android chases a moving target; the compression rule (build the latest ruling, never a later-fixed iOS defect); closing iOS's still-open items on Android (426/429 verified in P2.7, offline overnight in P6.6, VoiceOver-equivalent TalkBack scripts); spec-over-prose checks (P2.5); :chatkit as its own Gradle module (P14.5); the access-key gate inside the auth phase (P4.4); and the VAPID re-measure (P1.6). XL subphases from the proposals are split into M and L slices sized for one agent session. Items all three proposals missed are now placed: contract-version honesty as a decode-gating test (P2.6); an explicit offline-flags decision (open question, P4.3); the absence of a per-platform kill switch (open question and conditional server work); refresh only from one process (P4.2 rule and guard); WorkManager re-enqueue on boot, start and token refresh (P6.3); the PWA manifest id pin and blind-spot issues (P1.6); app/PWA session coexistence copy (P18.3); a web link-out for password-only accounts (P4.4); the cache allowlist excluding /leases and /reports/rent-roll plus Keystore encryption of the cache (P4.6); agri-saas process discipline in every server subphase; a Test Lab smoke lane (P0.5); an orientation and large-screen decision (open question, P3.3); a real-device PWA baseline and non-GMS measurement (P1.6); and the privacy notice «от настройките» correction (P1.5). Report-and-block is placed in P14.7 although iOS lacks it, because Play's user-generated-content policy requires it before any release with messaging. Platform-farm consoles and map weather overlays wait for P19, after production. All 219 inventory features are placed in a subphase; none is marked web-only or out of scope, though three consoles carry an open question that may make them web-only."
+}

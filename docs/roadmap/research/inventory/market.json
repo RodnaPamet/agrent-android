@@ -1,0 +1,768 @@
+{
+  "area": "market",
+  "summary": "Market area of agrent-ios. Five folders: Agrent/Calculator (19 files), Agrent/Exchange (17), Agrent/Trends (9), Agrent/Promotions (9) and Agrent/PublicFarm (2). API types live in Agrent/API (CalculatorAPI, CostModels, CostSummary, CostIdempotencyKey, OverheadModels, ExchangeAPI, ExchangeModels, ExchangeMessagingModels, FarmDirectoryAPI, FarmBrandAPI, PublicProfileLink), and Agrent/ChatKit carries the messaging engine. Insurance premium preview lives in Agrent/FarmRisk and is listed here because the focus names it. Calculator, Exchange, Trends, News and Offers are menu surfaces in AppSurface; none is reachable by MECHANISATOR. CALCULATOR: a server-computed payload (GET grain/calculator, the same calculator-payload.ts the web uses), plus a cost ledger. The ledger has exact integer-cent totals from GET grain/costs/summary, a breakdown with Swift Charts (bar by type, months), a crop sheet with per-дка rates, an «Общи» overhead sheet with payroll and amortisation, swipe delete with a 5 s undo, an admin-only reset, and invoice scanning. The scan is VisionKit document camera to PDF, uploaded multipart to POST grain/costs/invoice-scan; the server reads it with Claude vision under the AI budget and returns proposed lines that a review screen books through POST grain/costs/batch. Every cost write carries a content-derived Idempotency-Key, is never auto-retried, and treats a timeout as UNKNOWN. EXCHANGE (Борса): cursor-paged board with search, tonnage and multi-oblast filter; a Canvas map of 28 oblasti that toggles the filter; farm directory search folded into the board; listing detail, create (not idempotent), full-replacement edit with an updatedAt echo, fulfil/withdraw custody, «Моите обяви», «Моите заявки» (sent inquiries, read-only). Messaging threads are polled (inbox 30 s, conversation 5 s), keyed sends, retract, close and a seller-only block, and are never cached on disk; personal direct messages are merged into the inbox. TRENDS: per-commodity price chart over 1m/3m/1y/all, built on a server-ordered lead series (platform, then ZarnoBorsa EXW BG, then region/currency groups, then national average), a FOB line, attribution links and staleness from server timestamps. The News feed with topic preferences sits beside it. PROMOTIONS: a cached offers list with a consented lead form, plus a platform-farm-only admin console (promotions CRUD, image upload, leads, leaflet scan, companies). PUBLIC FARM: a native page for /f/{handle} (anonymous GET /api/public/farms/{handle}), share link and an applinks deep link. Money is integer cents with basis points, EUR only, never blended or converted, and payment refusals (PAST_DUE_RESTRICTED) are statements with no route to pay (App Store 3.1.1). iOS has NO DSA report («Сигнализирай») and NO person-block control, which the server offers and Google Play UGC policy expects.",
+  "features": [
+    {
+      "name": "Calculator overview (farm figures, crop scope, refusals, benchmarks)",
+      "purpose": "Shows the farm's net worth, per-area cost, break-even and margin per crop and farm-wide, exactly as the server computes them for the web, with uncertainty badges and national benchmark comparisons.",
+      "screens": ["CalculatorView «Калкулатор» (AppSurface /grain/calculator)", "Scope picker «Всички» / one crop", "Folded per-crop sections", "Farm-wide figures card (FarmFigures)", "National benchmarks rows"],
+      "endpoints": [
+        "GET /api/t/{slug}/grain/calculator (no query: a seasonId in the URL would be logged by CFNetwork; ETag If-None-Match -> 304; 403 MODULE_DISABLED when the GRAIN module is off)",
+        "GET /api/agro-benchmarks (person-scoped, national benchmarks via AgroBenchmarksStore)"
+      ],
+      "rules": [
+        "Figures are computed by the server (agri-saas src/lib/grain/calculator-payload.ts, the same payload the web uses); the phone never recomputes a figure.",
+        "Refusal reasons (netWorth / perArea / breakEven / margin unavailable) arrive as codes and are turned into Bulgarian by RefusalText; the server's English is never shown.",
+        "FarmFigures weights per-дка figures by area, keeps one line per currency, never blends currencies, and names the crops a figure leaves out.",
+        "Scope is stored per farm in UserDefaults under calculator.scope.<slug> (owner 2026-10-24); crops start folded (owner 2026-11-06).",
+        "Uncertainty is a LenientDecodable enum with an unknown case, so a new server value does not fail the payload.",
+        "Cache-first: CachedResource.loadShowingCacheFirst over ResponseCache, keyed user + farm + path; LoadState .loaded(value, freshness) is kept when a background refetch fails.",
+        "Numbers are formatted by Num.text / Money.text with the bg_BG locale forced via BgDate.locale (a CI runner once printed «32.4»).",
+        "EUR only, no conversion anywhere (owner 2026-10-26 and 2026-11-06)."
+      ],
+      "iosFiles": ["Agrent/Calculator/CalculatorView.swift", "Agrent/Calculator/CalculatorStore.swift", "Agrent/Calculator/FarmFigures.swift", "Agrent/Calculator/CropChoice.swift", "Agrent/API/CalculatorAPI.swift", "Agrent/API/CalculatorModels.swift", "Agrent/Calendars/AgroBenchmarks.swift"],
+      "iosTests": ["Tests/CalculatorScopeTests.swift", "Tests/CalculatorPayloadTests.swift", "Tests/DecoderToleranceTests.swift", "Tests/RouteContractTests.swift"],
+      "iosPlatformApis": ["SwiftUI DisclosureGroup / folding sections", "UserDefaults", "Foundation Decimal + NumberFormatter (bg_BG)"],
+      "androidApproach": "Compose screen backed by a ViewModel exposing StateFlow<LoadState<CalculatorPayload>> through a shared CachedResource repository (OkHttp with no HTTP disk cache; Room or file-based ResponseCache keyed userId+farmSlug+path+queryHash, ETag revalidation). kotlinx.serialization with a lenient enum serializer (unknown fallback). Scope kept in a per-farm DataStore key calculator.scope.<slug>. Format with java.text.NumberFormat / ICU DecimalFormat for Locale(\"bg\",\"BG\") explicitly, never Locale.getDefault(). Refusal codes go through a RefusalText mapper into strings.xml (bg first).",
+      "size": "M",
+      "dependsOn": ["Core: authenticated APIClient with ClientHeader stamping", "Core: ResponseCache / CachedResource", "Core: active farm + role (ActiveFarm)", "Costs list & summary"],
+      "roleOrFlagGating": "Every role except MECHANISATOR (AppSurface.isOperatorAllowed). Server: GRAIN module, else 403 MODULE_DISABLED. No feature flag."
+    },
+    {
+      "name": "Costs list & exact summary («Разходи»)",
+      "purpose": "Lists the farm's newest cost entries and shows exact totals that the server computes over every entry, not the shown subset.",
+      "screens": ["Costs section of CalculatorView with «Показани N от M»", "«Начало» campaign-costs tile (Dashboard/CampaignCosts reuses the summary)"],
+      "endpoints": [
+        "GET /api/t/{slug}/grain/costs (returns { rows, totalCount, truncated }; newest 500; ETag)",
+        "GET /api/t/{slug}/grain/costs/summary (exact integer-cent totals: totalMinor per currency, by category, by month YYYY-MM, by crop)"
+      ],
+      "rules": [
+        "The phone never sums the list, which is capped at 500; every total comes from /summary (#503, agri-saas #2656).",
+        "totalMinor is integer cents; Money.text always shows 2 decimals in bg_BG.",
+        "Totals are kept per currency. CostCurrency folds EURO spellings into EUR; lev stays lev.",
+        "The list envelope is a fifth variant, { rows, totalCount, truncated }. The counts are read as optional: a missing count costs only the «Показани N от M» line.",
+        "incurredOn comes back as a full ISO instant; the day is shown with BgDate.",
+        "CostCategory is lenient (unknown case); a cost slice's variant is optional."
+      ],
+      "iosFiles": ["Agrent/Calculator/CalculatorStore.swift", "Agrent/API/CostModels.swift", "Agrent/API/CostSummary.swift", "Agrent/API/CalculatorAPI.swift", "Agrent/Dashboard/CampaignCosts.swift"],
+      "iosTests": ["Tests/CostEntryTests.swift", "Tests/NachaloBlocksTests.swift", "Tests/WireDecimalTests.swift", "Tests/DecoderToleranceTests.swift"],
+      "iosPlatformApis": ["Foundation Decimal", "SwiftUI List"],
+      "androidApproach": "Repository returning CostPage(items, totalCount?, truncated) and CostSummary (Long minor units). Keep money in Long cents and BigDecimal only for display/parsing. Use the same cached-resource pattern. LazyColumn for rows.",
+      "size": "S",
+      "dependsOn": ["Core: ResponseCache / CachedResource", "Core: WireDecimal (string vs number) parsing"],
+      "roleOrFlagGating": "Readable by all non-MECHANISATOR roles; GRAIN module."
+    },
+    {
+      "name": "Cost breakdown & charts",
+      "purpose": "Folds the farm's costs at three levels («Общо», then type, then rows) and charts totals by type and by month, with a press-and-slide reading of each value.",
+      "screens": ["CostBreakdown section with a type dropdown (CostTypeFilter)", "CostTypeTotalsChart (bar per type)", "CostMonthsChart (bars per YYYY-MM month)"],
+      "endpoints": ["GET /api/t/{slug}/grain/costs/summary", "GET /api/t/{slug}/grain/costs"],
+      "rules": [
+        "Totals come only from the server summary.",
+        "A type dropdown replaces chips (owner 2026-11-01).",
+        "One colour per cost type from six Palette series colours; the remainder is grouped as «Останали».",
+        "A month key YYYY-MM is placed at the phone's local midnight on day 1, never UTC.",
+        "Chart reading uses press-and-slide scrubbing (chartScrub / ChartReading); ChartScrubRatchetTests requires it on every chart.",
+        "Axis labels and dates go through BgDate only (CI guard); colours from Palette only (CI guard).",
+        "Each chart has an accessible summary and per-bar values; no meaning carried by colour alone."
+      ],
+      "iosFiles": ["Agrent/Calculator/CostBreakdown.swift", "Agrent/Calculator/CostCharts.swift", "Agrent/Calculator/CostTypeFilter.swift", "Agrent/Design/ChartScrub.swift"],
+      "iosTests": ["Tests/CostBreakdownTests.swift", "Tests/ChartScrubRatchetTests.swift"],
+      "iosPlatformApis": ["Swift Charts (BarMark, chartOverlay)", "SwiftUI Menu (dropdown)", "Accessibility chart descriptors"],
+      "androidApproach": "Compose charts: Vico (compose-m3) or a small custom Canvas bar chart, with pointerInput drag gestures for the scrub reading and semantics { contentDescription } per bar. Map Palette series colours to a Compose ColorScheme extension. Use ExposedDropdownMenuBox for the type filter. Put a source-scanning guard test in the Android repo requiring scrub support on every chart, to mirror ChartScrubRatchetTests.",
+      "size": "L",
+      "dependsOn": ["Costs list & exact summary («Разходи»)", "Design: Palette + chart scrub primitive", "BgDate equivalent"],
+      "roleOrFlagGating": "Same as the costs list."
+    },
+    {
+      "name": "New cost: crop sheet («Нов разход» per crop)",
+      "purpose": "Records a crop's costs at once as per-дка rates for rent, seed, fuel, pesticide, fertilizer and service, with itemised rows for pesticide, fertilizer and service. Each line is booked as rate × area.",
+      "screens": ["NewCostView sheet (crop mode)", "CropFields rows", "Crop picker (CropChoice)"],
+      "endpoints": [
+        "GET /api/t/{slug}/grain/costs/defaults?commodity={canonical} (prefill; 400 UNKNOWN_COMMODITY shown beside the crop)",
+        "POST /api/t/{slug}/grain/costs/batch (up to 25 lines in one transaction; header Idempotency-Key; body lines with category, amount as a JSON number, incurredOn yyyy-mm-dd, allocationBasis CROP, commodityCanonical, amountPerDca)",
+        "POST /api/t/{slug}/grain/costs (single create, also keyed)"
+      ],
+      "rules": [
+        "total = rate × areaDca, rounded to cents with NSDecimalRound .plain (half-up).",
+        "allocationBasis=CROP with commodityCanonical and amountPerDca; the currency is always EUR (no «Валута» field since 2026-10-26).",
+        "incurredOn is sent as yyyy-mm-dd in the DEVICE time zone (BgDate.isoDay); GMT once caused an off-by-one day.",
+        "priceObservedAt in defaults is a yyyy-mm-dd String; decoding it as a Date fails the whole payload.",
+        "Idempotency-Key = CostIdempotencyKey.mint(nonce:draft:): SHA-256 over a length-prefixed nonce plus JSON with .sortedKeys; the first 16 bytes are rendered as a lowercase v4-shaped UUID. One nonce per sheet presentation, never re-minted (owner 2026-09-25).",
+        "Never auto-retried. A 401 refresh replay inside APIClient.send reuses the same key. A timeout is Failure.unknown and locks the sheet (answerLost); only WriteOutcome.neverSent(URLError) counts as «not saved».",
+        "After a save, the calculator and summary are read again.",
+        "Errors go through UserMessage (COST_* codes, UNKNOWN_COMMODITY, planLimitReached) as Bulgarian sentences ending in a full stop."
+      ],
+      "iosFiles": ["Agrent/Calculator/NewCostView.swift", "Agrent/Calculator/CropSheet.swift", "Agrent/Calculator/CropFields.swift", "Agrent/Calculator/CropChoice.swift", "Agrent/API/CostIdempotencyKey.swift", "Agrent/API/CalculatorAPI.swift", "Agrent/API/CostModels.swift", "Agrent/Core/WriteOutcome.swift"],
+      "iosTests": ["Tests/CropSheetTests.swift", "Tests/CostIdempotencyTests.swift", "Tests/CostSaveOutcomeTests.swift", "Tests/WriteTests.swift"],
+      "iosPlatformApis": ["CryptoKit SHA256", "JSONEncoder .sortedKeys", "SwiftUI sheet + Form"],
+      "androidApproach": "ModalBottomSheet or full-screen dialog form. Compute in BigDecimal with RoundingMode.HALF_UP at scale 2. Mint the key with MessageDigest SHA-256 over a byte-identical canonical JSON. kotlinx.serialization does NOT sort keys, so write a canonical encoder that sorts object keys recursively, and cross-check it with golden vectors copied from CostIdempotencyTests. Hold the nonce in SavedStateHandle so rotation or process death keeps it. No retry interceptor on this call (a per-request OkHttp tag disables any retry); classify IOException before the request was written as never-sent and any later IOException or timeout as unknown.",
+      "size": "L",
+      "dependsOn": ["Costs list & exact summary («Разходи»)", "Core: WriteOutcome / never-sent classification", "Core: Idempotency-Key aware 401 replay"],
+      "roleOrFlagGating": "mayWrite (OWNER/ADMIN/EDITOR; fails open while the role is unknown); not MECHANISATOR; GRAIN module."
+    },
+    {
+      "name": "New cost: overhead sheet («Общи», farm-wide)",
+      "purpose": "Records farm-wide overheads (HOLDING basis): payroll as headcount × annual salary, plus machinery amortisation prefilled from the machinery register and other overheads.",
+      "screens": ["NewCostView sheet (overhead mode)", "OverheadFields"],
+      "endpoints": [
+        "GET /api/t/{slug}/grain/costs/defaults (overhead defaults)",
+        "GET /api/t/{slug}/costs/machinery (depreciation per machine; method NONE = not computed)",
+        "POST /api/t/{slug}/grain/costs/batch (allocationBasis HOLDING; Idempotency-Key)"
+      ],
+      "rules": [
+        "Payroll needs both headcount and annual salary, or neither.",
+        "Amortisation is prefilled from the register; a machine with method NONE is shown as not computed, never as 0.",
+        "Same idempotency, no-retry and unknown-on-timeout rules as the crop sheet."
+      ],
+      "iosFiles": ["Agrent/Calculator/OverheadSheet.swift", "Agrent/Calculator/OverheadFields.swift", "Agrent/API/OverheadModels.swift", "Agrent/API/CalculatorAPI.swift"],
+      "iosTests": ["Tests/OverheadSheetTests.swift", "Tests/CostIdempotencyTests.swift"],
+      "iosPlatformApis": ["SwiftUI Form"],
+      "androidApproach": "A shared CostSheet composable with crop and overhead variants over one ViewModel; reuse the idempotency minting and the never-sent classifier.",
+      "size": "M",
+      "dependsOn": ["New cost: crop sheet («Нов разход» per crop)"],
+      "roleOrFlagGating": "mayWrite; not MECHANISATOR; GRAIN module."
+    },
+    {
+      "name": "Invoice scan & review («Сканирай фактура» -> «От фактура»)",
+      "purpose": "Photographs or scans a supplier invoice. The server reads it into proposed expense lines, which the farmer checks and books in one batch. The AI assistant can prepare a single expense through the same review.",
+      "screens": ["Document camera (VNDocumentCameraViewController) or camera photo fallback", "Upload progress", "InvoiceReviewView «От фактура»: one row per line, each a total on one crop (CROP) or «Общи (за цялото стопанство)» (HOLDING)", "Warnings section"],
+      "endpoints": [
+        "POST /api/t/{slug}/grain/costs/invoice-scan (multipart: file | fileId | documentId; server reads it with Claude vision via the Anthropic API, assertAiBudget, 16 MB cap, at most 25 lines; saves nothing; returns lines in the batch shape plus invoiceFileId and warnings as code + integer params)",
+        "POST /api/t/{slug}/grain/costs/batch (Idempotency-Key minted from the review's own nonce; each line points at invoiceFileId)"
+      ],
+      "rules": [
+        "The scan is never retried, because a re-read spends the farm's AI budget again.",
+        "Warnings arrive as codes with numbers (INVOICE_LINES_TRUNCATED found/proposed, INVOICE_LINES_UNREADABLE, INVOICE_LINE_FOREIGN_CURRENCY, INVOICE_LINE_AMOUNT_UNREADABLE count); the phone words them. Lines that fail to decode are dropped and counted with the phone-side warning PHONE_UNREAD_LINES.",
+        "Six error codes are worded as the server catalogue words them; INVOICE_NOT_RECOGNISED (retake) and INVOICE_NO_USABLE_LINES (type it) stay different sentences. Also handled: AI_BUDGET_EXCEEDED and AI_BUDGET_REQUIRES_VERIFIED_FARM.",
+        "Each line is a TOTAL with no per-дка rate; it is booked as CROP on a named crop or as HOLDING.",
+        "A future date starts as today; an unknown category must be picked before «Запиши».",
+        "After the batch lands, the calculator is read again; a 404 on a removed line counts as already gone."
+      ],
+      "iosFiles": ["Agrent/Calculator/InvoiceScan.swift", "Agrent/Calculator/InvoiceReview.swift", "Agrent/Calculator/InvoiceReviewView.swift", "Agrent/Documents/DocumentCapture.swift", "Agrent/API/CalculatorAPI.swift"],
+      "iosTests": ["Tests/InvoiceTests.swift", "Tests/AssistantProposalTests.swift", "Tests/CostIdempotencyTests.swift"],
+      "iosPlatformApis": ["VisionKit VNDocumentCameraViewController (DocumentScanner)", "PDFKit / UIGraphicsPDFRenderer (ScanPDF.make)", "UIImagePickerController camera (CameraPicker)", "URLSession multipart upload"],
+      "androidApproach": "ML Kit Document Scanner (GmsDocumentScanning, Google Play services) with RESULT_FORMAT_PDF as the primary path (no camera permission needed). Fallback: ActivityResultContracts.TakePicture into a FileProvider URI, or the PhotoPicker. Multipart upload with OkHttp MultipartBody and a 16 MB client-side check. The review screen is a LazyColumn of editable rows plus a crop/«Общи» selector; the batch reuses the cost idempotency key. Never retry the scan request.",
+      "size": "XL",
+      "dependsOn": ["New cost: crop sheet («Нов разход» per crop)", "Documents: capture & upload helpers", "Assistant proposals (for the kind: cost entry path)"],
+      "roleOrFlagGating": "mayWrite; not MECHANISATOR; GRAIN module; the server's AI budget can refuse (AI_BUDGET_EXCEEDED / AI_BUDGET_REQUIRES_VERIFIED_FARM). Assistant entry only while assistant.enabled."
+    },
+    {
+      "name": "Cost delete with undo (swipe)",
+      "purpose": "Removes one cost entry: confirmation first, the row hides at once, then a 5-second «Отмени» window before the DELETE is sent.",
+      "screens": ["Swipe action on a cost row", "Confirmation dialog", "Bottom «Отмени» bar with countdown (CostRemovalControls)"],
+      "endpoints": ["DELETE /api/t/{slug}/grain/costs/{id} (soft delete; answers { id }; 404 COST_ENTRY_NOT_FOUND = already done)"],
+      "rules": [
+        "Ask first; hide immediately; commit after 5 s, or longer while VoiceOver or Switch Control is running.",
+        "404 COST_ENTRY_NOT_FOUND counts as success.",
+        "On failure the row comes back and the error is announced.",
+        "Offered only when mayWrite.",
+        "Outward write: never exercised from development, CI or A11yShots."
+      ],
+      "iosFiles": ["Agrent/Calculator/CostRemoval.swift", "Agrent/Calculator/CostRemovalControls.swift", "Agrent/API/CalculatorAPI.swift"],
+      "iosTests": ["Tests/CostRemovalTests.swift"],
+      "iosPlatformApis": ["SwiftUI swipeActions", "UIAccessibility.isVoiceOverRunning / isSwitchControlRunning", "UIAccessibility announcements"],
+      "androidApproach": "SwipeToDismissBox plus an AlertDialog, then a Snackbar with an «Отмени» action and SnackbarDuration.Indefinite driven by a coroutine timer: 5 s, extended when AccessibilityManager.isTouchExplorationEnabled or a switch-access service is enabled. Commit in an application-scoped coroutine so it survives leaving the screen (as on iOS).",
+      "size": "M",
+      "dependsOn": ["Costs list & exact summary («Разходи»)", "Design: undo bar primitive"],
+      "roleOrFlagGating": "mayWrite; GRAIN module."
+    },
+    {
+      "name": "Cost reset («Нулирай» all costs)",
+      "purpose": "Deletes all of the farm's cost entries after confirmation, with the same undo window.",
+      "screens": ["Reset action in CalculatorView", "Confirmation", "Undo bar (CostResetControls)"],
+      "endpoints": ["DELETE /api/t/{slug}/grain/costs (answers { deleted }; 403 ADMIN_FORBIDDEN_FOR_ROLE for non-admins)"],
+      "rules": ["Shown only to OWNER/ADMIN (mayAdmin).", "Same undo window as a single delete.", "Answers with the count deleted."],
+      "iosFiles": ["Agrent/Calculator/CostReset.swift", "Agrent/Calculator/CostResetControls.swift", "Agrent/API/CalculatorAPI.swift"],
+      "iosTests": ["Tests/CostResetTests.swift"],
+      "iosPlatformApis": ["SwiftUI confirmationDialog"],
+      "androidApproach": "Reuse the undo-snackbar commit pattern; gate the menu item on role.",
+      "size": "S",
+      "dependsOn": ["Cost delete with undo (swipe)"],
+      "roleOrFlagGating": "mayAdmin (OWNER/ADMIN); the server enforces it with 403 ADMIN_FORBIDDEN_FOR_ROLE."
+    },
+    {
+      "name": "Insurance premium preview & lead (FarmRisk)",
+      "purpose": "Previews a crop-insurance premium from the server tariff in integer cents and basis points, with instalments, and sends a quote request (lead) whose server figure is authoritative.",
+      "screens": ["InsuranceRequestForm within FarmRiskView", "Instalment schedule", "Already-asked parcels"],
+      "endpoints": [
+        "GET /api/t/{slug}/insurance/products?locale=bg (tariff)",
+        "POST /api/t/{slug}/insurance/leads (fresh Idempotency-Key per attempt; the server recomputes the premium)",
+        "GET /api/t/{slug}/insurance/leads (parcels already asked about)"
+      ],
+      "rules": [
+        "Premium = floor((cents*bp + 5000)/10000), round half up in integer arithmetic; never a float.",
+        "Instalments 1–4; the leftover cents go on the FIRST instalment, and the parts sum exactly to the total.",
+        "Overflow-checked; MAX_SUM_INSURED_CENTS = 1e11 keeps cents*bp within safe integers.",
+        "Money parsing: a single separator followed by exactly 3 digits is a thousands separator. Area parsing: both separators are decimal.",
+        "The client only previews; the server's stored figure is what is shown after sending. No 409 path any more.",
+        "Not an outbox write: a queued lead could email figures the farmer has since corrected."
+      ],
+      "iosFiles": ["Agrent/FarmRisk/InsurancePremium.swift", "Agrent/FarmRisk/InsuranceCatalogue.swift", "Agrent/FarmRisk/FarmRiskModels.swift", "Agrent/FarmRisk/InsuranceRequestForm.swift"],
+      "iosTests": ["Tests/InsurancePremiumTests.swift"],
+      "iosPlatformApis": ["Swift Int overflow-checked arithmetic (multipliedReportingOverflow)"],
+      "androidApproach": "Pure Kotlin object using Long with Math.multiplyExact / addExact. Port the test vectors from InsurancePremiumTests verbatim as JUnit tests and cross-check them against agri-saas tests/unit/insurance/client-server-agreement.test.ts.",
+      "size": "M",
+      "dependsOn": ["FarmRisk area (parcel risk screens)"],
+      "roleOrFlagGating": "Lives in the FarmRisk area; the send needs mayWrite; not MECHANISATOR."
+    },
+    {
+      "name": "Exchange board: listings, search, paging, tonnage filter («Обяви»)",
+      "purpose": "Browses the platform-wide grain and input marketplace: cursor-paged listings with free-text search, tonnage range and oblast filters. Own listings are marked.",
+      "screens": ["ExchangeView with the «Обяви» section", "Section picker: chips, falling back to a segmented control via ViewThatFits («Обяви», «Моите обяви», «Моите заявки»)", "«Съобщения» toolbar button with an unread count", "List or map toggle"],
+      "endpoints": ["GET /api/t/{slug}/exchange/listings?limit=50&q=&minTonnes=&maxTonnes=&region=BG-xx,BG-yy (sorted CSV)&cursor= (returns { rows, nextCursor }; ETag; module EXCHANGE; past-due gate PAST_DUE_RESTRICTED; the server also accepts side/kind/commodity, which iOS does not send)"],
+      "rules": [
+        "Only the unfiltered first page is cached on disk.",
+        "Search is sent on submit, not on every keystroke.",
+        "A stale answer is dropped using lastAsked; «Load more» continues shownQuery, not the live query (#673); rows are de-duplicated by id.",
+        "The listings table is global (no RLS); isOwn marks your own rows.",
+        "Region names come from the code via BulgarianRegion, never from the English regionName.",
+        "Decimals (quantity, price) arrive as STRINGS on exchange routes and are parsed with an explicit wire locale (WireDecimal).",
+        "Commodity names go through CommodityName (CI guard).",
+        "The «·» separator only via MetaSeparator; Voice Control names via A11y.Spoken, Cyrillic first."
+      ],
+      "iosFiles": ["Agrent/Exchange/ExchangeView.swift", "Agrent/Exchange/ExchangeStores.swift", "Agrent/Exchange/RegionFilterSummary.swift", "Agrent/API/ExchangeAPI.swift", "Agrent/API/ExchangeModels.swift"],
+      "iosTests": ["Tests/ExchangeModelsTests.swift", "Tests/ExchangePagingTests.swift", "Tests/ExchangeRegionFilterTests.swift", "Tests/ListingRowTests.swift", "Tests/WireDecimalTests.swift", "Tests/CommodityNameTests.swift", "Tests/PathEncodingTests.swift"],
+      "iosPlatformApis": ["SwiftUI .searchable / onSubmit", "ViewThatFits", "AppStorage"],
+      "androidApproach": "Compose LazyColumn with a hand-rolled keyset pager (no Paging 3 needed; or Paging 3 with a PagingSource keyed on the shown query snapshot). Keep a request generation counter to drop stale responses, and de-duplicate by id. SearchBar that submits on the IME search action. Use a FlowRow of FilterChips that falls back to SegmentedButton. Parse string decimals with BigDecimal(String) after normalising separators; do not use a locale-dependent parse.",
+      "size": "L",
+      "dependsOn": ["Core: ResponseCache / CachedResource", "BulgarianRegion table", "CommodityName vocabulary"],
+      "roleOrFlagGating": "Not MECHANISATOR. Server: EXCHANGE module (MODULE_DISABLED), PAST_DUE_RESTRICTED after the 14-day grace (shown as a statement only)."
+    },
+    {
+      "name": "Exchange region map & oblast filter",
+      "purpose": "A tappable map of Bulgaria's 28 oblasti with markers sized by the number of offers; tapping an oblast toggles it in the region filter, as on the web.",
+      "screens": ["ExchangeMapView (Canvas)", "Per-oblast sections listing tappable offers", "«Cannot be placed» count and list"],
+      "endpoints": ["GET /api/t/{slug}/exchange/listings?region=... (same board request)"],
+      "rules": [
+        "Bundled geometry: Agrent/Resources/bg-map-geometry.json, 28 pre-projected oblast polygons; no MapKit and no tiles.",
+        "Markers sit at region centroids, with marker AREA proportional to the count.",
+        "Tapping an oblast toggles it in the filter (#417); the region CSV is sorted.",
+        "RegionAggregate keeps prices per currency and never blends them.",
+        "Listings that cannot be placed are counted and listed, never dropped.",
+        "Accessibility: one proxy element per region; map or list preference in @AppStorage(\"exchange.showMap\"), default the list."
+      ],
+      "iosFiles": ["Agrent/Exchange/ExchangeMapView.swift", "Agrent/Exchange/RegionAggregate.swift", "Agrent/Locations/BulgariaMap.swift", "Agrent/Resources/bg-map-geometry.json"],
+      "iosTests": ["Tests/ExchangeMapTests.swift", "Tests/ExchangeRegionFilterTests.swift"],
+      "iosPlatformApis": ["SwiftUI Canvas + Path", "accessibilityRepresentation / accessibility children", "AppStorage"],
+      "androidApproach": "Reuse the same JSON asset (copy it into assets/). Draw with Compose Canvas Path. Hit-test taps with android.graphics.Region or a point-in-polygon check. Add semantics nodes per oblast (Modifier.semantics with an onClick action) for TalkBack and Switch Access. Persist the preference in DataStore. No MapLibre or Google Maps needed.",
+      "size": "L",
+      "dependsOn": ["Exchange board: listings, search, paging, tonnage filter («Обяви»)", "Locations: Bulgaria map geometry"],
+      "roleOrFlagGating": "As the exchange board."
+    },
+    {
+      "name": "Board farm search (farm directory folded into the board)",
+      "purpose": "When the board search or tapped oblasti are set, public farm pages matching a crop, oblast or name are shown above the offers.",
+      "screens": ["«Ферми» section within ExchangeView", "FarmDirectoryRow -> PublicFarmView"],
+      "endpoints": ["GET /api/public/farms?limit=50&q=&oblast=&crop= (anonymous; 404 while social.public-profile is off; at most 50, no paging; one request per tapped oblast, merged)"],
+      "rules": [
+        "The typed text is classified first (BoardFarmSearch): a crop (or a unique prefix) goes as crop=, an oblast as oblast=, anything else as q=.",
+        "Not cached: a farm that withdraws disappears at once.",
+        "A full answer of 50 tells the person to narrow the search.",
+        "Separate screen removed; «Ферми» folded into the board (owner 2026-10-24)."
+      ],
+      "iosFiles": ["Agrent/Exchange/BoardFarms.swift", "Agrent/Exchange/FarmDirectoryRow.swift", "Agrent/API/FarmDirectoryAPI.swift"],
+      "iosTests": ["Tests/BoardFarmsTests.swift", "Tests/FarmDirectoryTests.swift"],
+      "iosPlatformApis": ["URLSession async (parallel requests via TaskGroup)"],
+      "androidApproach": "coroutineScope { regions.map { async { fetch(it) } }.awaitAll() } then merge and de-duplicate by handle. The query classifier is a pure function covered by unit tests ported from BoardFarmsTests.",
+      "size": "M",
+      "dependsOn": ["Exchange board: listings, search, paging, tonnage filter («Обяви»)", "Public farm page (/f/{handle})", "Feature flags store"],
+      "roleOrFlagGating": "social.public-profile flag (FarmBrandAPI.flag via FeatureFlags.shared); not MECHANISATOR."
+    },
+    {
+      "name": "Listing detail",
+      "purpose": "Shows one offer: commodity, side, quantity, price, oblast, expiry and, when published as the farm, a link to the farm's page. Offers «message the other party» or own-listing actions.",
+      "screens": ["ListingDetailView"],
+      "endpoints": [
+        "GET /api/t/{slug}/exchange/listings/{id}",
+        "POST /api/t/{slug}/exchange/listings/{id}/thread (opens or returns the thread; body {}; idempotent, created:false)"
+      ],
+      "rules": [
+        "The message button wording depends on the listing side; it is hidden on your own listing (server LISTING_IS_YOUR_OWN).",
+        "farmHandle is resolved live by the server; the link pushes the publicFarm route.",
+        "sellerContact is private and shown only after contactSharedAt.",
+        "Ids go in path segments (URLEscape.segment), never in a query."
+      ],
+      "iosFiles": ["Agrent/Exchange/ListingDetailView.swift", "Agrent/API/ExchangeAPI.swift"],
+      "iosTests": ["Tests/ListingRowTests.swift", "Tests/PathEncodingTests.swift", "Tests/ExchangeMessagingTests.swift"],
+      "iosPlatformApis": ["NavigationStack value routes"],
+      "androidApproach": "Navigation Compose destination listing/{id} with type-safe routes; percent-encode path segments with Uri.encode.",
+      "size": "M",
+      "dependsOn": ["Exchange board: listings, search, paging, tonnage filter («Обяви»)", "Exchange messaging: conversation"],
+      "roleOrFlagGating": "Not MECHANISATOR; EXCHANGE module."
+    },
+    {
+      "name": "New listing («Нова обява», publish as farm)",
+      "purpose": "Creates a buy or sell offer on the exchange, optionally attributed to the farm's public page.",
+      "screens": ["NewListingView sheet from «Моите обяви»"],
+      "endpoints": ["POST /api/t/{slug}/exchange/listings (no Idempotency-Key; server rate limit EXCHANGE_LISTING_CREATE_LIMIT 20/min; body commodity (canonical ten), side, quantity 0<q<=1e6, price 0<=p<=1e7, priceCurrency \"EUR\" literal, regionCode, expiresAt ISO instant in the future, sellerContact (private), publishAsFarm only when the flag is on)"],
+      "rules": [
+        "Not idempotent: never retried; a timeout is unknown and the user is told to check «Моите обяви» before trying again.",
+        "The currency is the literal EUR, shown as «Валута: EUR».",
+        "expiresAt must be in the future (LISTING_EXPIRES_AT_IN_PAST).",
+        "publishAsFarm is sent only when the switch is on and social.public-profile is enabled; footer copy matches the web word for word.",
+        "Named refusals (LISTING_REGION_UNKNOWN, planLimitReached for the exchange_listing plan limit) are Bulgarian sentences via UserMessage.",
+        "Outward write: never fired from development, CI or A11yShots."
+      ],
+      "iosFiles": ["Agrent/Exchange/NewListingView.swift", "Agrent/API/ExchangeAPI.swift", "Agrent/API/FarmBrandAPI.swift"],
+      "iosTests": ["Tests/WriteTests.swift", "Tests/PublishAsFarmTests.swift", "Tests/ExchangeModelsTests.swift"],
+      "iosPlatformApis": ["SwiftUI Form, Picker, DatePicker"],
+      "androidApproach": "Form screen with ExposedDropdownMenu for commodity and oblast and a Material3 DatePicker that sends an ISO instant at the chosen day's end in the device zone, matching iOS. Exclude this call from any retry interceptor.",
+      "size": "M",
+      "dependsOn": ["My listings («Моите обяви»)", "Feature flags store"],
+      "roleOrFlagGating": "mayWrite; not MECHANISATOR; EXCHANGE module; past-due gate; social.public-profile only for the publishAsFarm switch."
+    },
+    {
+      "name": "Edit listing (full replacement with concurrency check)",
+      "purpose": "Edits your own ACTIVE listing, guarding against overwriting a concurrent change.",
+      "screens": ["Edit mode of NewListingView from your own listing"],
+      "endpoints": ["PUT /api/t/{slug}/exchange/listings/{id} (full replacement with explicit nulls; updatedAt echoed verbatim from the read; 409 LISTING_MODIFIED on a concurrent change)"],
+      "rules": [
+        "Every field is sent; a cleared field is an explicit null, never omitted.",
+        "updatedAt is echoed byte for byte, not re-formatted.",
+        "LISTING_MODIFIED means: read again and redo the edit. LISTING_TERMINAL and LISTING_NOT_OWNED are refusals."
+      ],
+      "iosFiles": ["Agrent/Exchange/NewListingView.swift", "Agrent/API/ExchangeAPI.swift"],
+      "iosTests": ["Tests/ListingEditTests.swift"],
+      "iosPlatformApis": ["JSONEncoder with explicit null encoding"],
+      "androidApproach": "Use kotlinx.serialization with encodeDefaults=true and explicitNulls=true for this DTO only. Keep updatedAt as a String, never an Instant, so it round-trips unchanged.",
+      "size": "M",
+      "dependsOn": ["New listing («Нова обява», publish as farm)"],
+      "roleOrFlagGating": "Owner of the listing; mayWrite; EXCHANGE module."
+    },
+    {
+      "name": "Listing custody: fulfil / withdraw",
+      "purpose": "Marks your own listing as fulfilled («Изпълнена», which declines and notifies waiting buyers) or withdrawn («Оттегли»).",
+      "screens": ["Actions on the own-listing detail with confirmation dialogs (ListingCustody)"],
+      "endpoints": ["PATCH /api/t/{slug}/exchange/listings/{id} body { action: \"FULFILLED\" | \"WITHDRAWN\" }"],
+      "rules": [
+        "ACTIVE: both actions. EXPIRED: withdraw only. WITHDRAWN and FULFILLED: terminal, nothing offered.",
+        "Each action asks first; the fulfil question says waiting buyers will be declined and told.",
+        "Refusals: LISTING_TERMINAL, LISTING_FULFIL_REQUIRES_ACTIVE, LISTING_NOT_OWNED."
+      ],
+      "iosFiles": ["Agrent/Exchange/ListingCustody.swift", "Agrent/API/ExchangeAPI.swift"],
+      "iosTests": ["Tests/ListingCustodyTests.swift"],
+      "iosPlatformApis": ["SwiftUI confirmationDialog"],
+      "androidApproach": "A pure state machine (status -> allowed actions) with unit tests ported from ListingCustodyTests; AlertDialog confirmations.",
+      "size": "S",
+      "dependsOn": ["My listings («Моите обяви»)"],
+      "roleOrFlagGating": "Listing owner; mayWrite; EXCHANGE module."
+    },
+    {
+      "name": "My listings («Моите обяви»)",
+      "purpose": "Lists the farm's own offers with their inquiry counts; a row opens the same listing screen as a board row.",
+      "screens": ["«Моите обяви» section in ExchangeView"],
+      "endpoints": ["GET /api/t/{slug}/exchange/my-listings (bare array; rows include inquiries and edit fields)"],
+      "rules": ["Bare array envelope.", "Read again on return from a listing.", "A row becomes an ExchangeListing(own:) for the shared detail screen."],
+      "iosFiles": ["Agrent/Exchange/ExchangeView.swift", "Agrent/Exchange/ExchangeStores.swift", "Agrent/API/ExchangeAPI.swift"],
+      "iosTests": ["Tests/ExchangeModelsTests.swift", "Tests/ListingRowTests.swift"],
+      "iosPlatformApis": ["SwiftUI List"],
+      "androidApproach": "LazyColumn tab content refreshed on resume (LifecycleResumeEffect).",
+      "size": "S",
+      "dependsOn": ["Exchange board: listings, search, paging, tonnage filter («Обяви»)"],
+      "roleOrFlagGating": "Not MECHANISATOR; EXCHANGE module."
+    },
+    {
+      "name": "My inquiries («Моите заявки», read-only)",
+      "purpose": "Lists the inquiries the farm has already sent on others' listings, with the seller's contact once shared.",
+      "screens": ["«Моите заявки» section"],
+      "endpoints": ["GET /api/t/{slug}/exchange/inquiries (bare array)"],
+      "rules": [
+        "The app no longer SENDS inquiries (removed 2026-10-01, Gap 7): contact now happens through messaging threads.",
+        "Contact details stay hidden until contactSharedAt is set.",
+        "iOS does NOT implement seller accept/decline (server PATCH /exchange/inquiries/{inquiryId} ACCEPTED|DECLINED exists; INQUIRY_NOT_PENDING / INQUIRY_ACCEPT_REQUIRES_ACTIVE_LISTING are worded in UserMessage)."
+      ],
+      "iosFiles": ["Agrent/Exchange/ExchangeView.swift", "Agrent/Exchange/ExchangeStores.swift", "Agrent/API/ExchangeAPI.swift"],
+      "iosTests": ["Tests/ExchangeModelsTests.swift", "Tests/ParityGapTests.swift"],
+      "iosPlatformApis": ["SwiftUI List"],
+      "androidApproach": "A read-only list, matching iOS. Do not add send or accept unless the owner rules otherwise.",
+      "size": "S",
+      "dependsOn": ["Exchange board: listings, search, paging, tonnage filter («Обяви»)"],
+      "roleOrFlagGating": "Not MECHANISATOR; EXCHANGE module."
+    },
+    {
+      "name": "Exchange messaging: inbox & unread badge («Съобщения»)",
+      "purpose": "A pushed inbox screen of exchange threads, merged by time with personal direct-message conversations, plus a farm-scoped unread count on the toolbar button.",
+      "screens": ["ExchangeInboxScreen / ExchangeInboxView (AppRoute.exchangeInbox)", "Unread count on the «Съобщения» toolbar button"],
+      "endpoints": [
+        "GET /api/t/{slug}/exchange/threads?limit=100 (one page of 100, cursor supported 1-100; polled every 30 s while visible)",
+        "GET /api/social/inbox?source=dm (person-scoped direct-message rows merged by lastMessageAt; social.direct-messages)"
+      ],
+      "rules": [
+        "Never cached on disk (messaging never touches ResponseCache).",
+        "Direct-message rows are merged into the inbox by time (owner 2026-11-13).",
+        "ExchangeUnreadStore is a singleton holding a set of thread ids, guarded by session epoch and farm; skipped for MECHANISATOR; reset by SessionReset.resetUserState on sign-out.",
+        "404 THREAD_NOT_FOUND reads «not available to you», which also covers the silent person-block.",
+        "A 429 waits max(Retry-After, interval) before polling again."
+      ],
+      "iosFiles": ["Agrent/Exchange/ExchangeInboxScreen.swift", "Agrent/Exchange/ExchangeInboxView.swift", "Agrent/Exchange/MessagingStores.swift", "Agrent/Exchange/ExchangeMessaging.swift", "Agrent/API/ExchangeMessagingModels.swift", "Agrent/ChatKit/ChatPolicy.swift"],
+      "iosTests": ["Tests/ExchangeMessagingTests.swift", "Tests/ExchangeMessagingScreenTests.swift", "Tests/PrivateConversationsTests.swift", "Tests/SignOutHygieneTests.swift", "Tests/MessagingLayoutTests.swift"],
+      "iosPlatformApis": ["Swift concurrency polling Task with cancellation", "scenePhase-driven pause"],
+      "androidApproach": "Poll with a lifecycle-aware coroutine (repeatOnLifecycle(STARTED)) and a delay that honours Retry-After; no WorkManager. Keep an in-memory-only repository (no Room) for messages. Unread is a StateFlow<Set<String>> in a session-scoped singleton that is cleared by the sign-out reset registry. Later, optionally an SSE stream (the server has a person:<userId> channel and a dm kind).",
+      "size": "L",
+      "dependsOn": ["ChatKit-equivalent messaging engine", "Session reset registry", "Feature flags store"],
+      "roleOrFlagGating": "Not MECHANISATOR; EXCHANGE module for exchange rows; social.direct-messages for DM rows."
+    },
+    {
+      "name": "Exchange messaging: conversation (send, retract, read, close, block)",
+      "purpose": "A chat screen for one exchange thread: send messages with replay-safe keys, retract your own, mark read, close the thread, and (seller only) block the inquirer.",
+      "screens": ["ConversationView built on ChatKit (ChatConversation, MessageBubble, ChatComposer)", "Block confirmation"],
+      "endpoints": [
+        "GET /api/t/{slug}/exchange/threads/{id}?before=&limit= (polled every 5 s while visible)",
+        "POST /api/t/{slug}/exchange/threads/{id}/messages (Idempotency-Key required, from MessageSendKeys; body <= 4000 chars)",
+        "POST /api/t/{slug}/exchange/threads/{id}/read (failure swallowed)",
+        "POST /api/t/{slug}/exchange/threads/{id}/close",
+        "POST /api/t/{slug}/exchange/threads/{id}/block and DELETE /api/t/{slug}/exchange/threads/{id}/block (seller only, BLOCK_SELLER_ONLY; per person since #1397)",
+        "DELETE /api/t/{slug}/exchange/messages/{id} (retract; leaves a tombstone)"
+      ],
+      "rules": [
+        "MessageSendKeys: one random key per (thread, exact trimmed text), kept across retries and cleared on any 201, so a resend after a timeout is de-duplicated.",
+        "Three speakers (mine, theirs, a colleague via senderUserId/senderName).",
+        "Retracted message: body empty and deleted flag set; render a tombstone.",
+        "Block asks first; the exchange block TELLS the buyer (THREAD_BLOCKED), unlike the silent person-block.",
+        "Nothing is cached on disk; all messaging is in memory.",
+        "Outward write: never fired from development, CI or A11yShots."
+      ],
+      "iosFiles": ["Agrent/Exchange/ConversationView.swift", "Agrent/Exchange/ExchangeChatTransport.swift", "Agrent/Exchange/MessagingStores.swift", "Agrent/ChatKit/ChatEngine.swift", "Agrent/ChatKit/ChatTransport.swift", "Agrent/ChatKit/MessageSendKeys.swift", "Agrent/ChatKit/ReadMarking.swift", "Agrent/ChatKit/ChatComposer.swift", "Agrent/ChatKit/MessageBubble.swift", "Agrent/API/ExchangeAPI.swift"],
+      "iosTests": ["Tests/ExchangeMessagingTests.swift", "Tests/ExchangeMessagingScreenTests.swift", "Tests/ChatKitBoundaryTests.swift", "Tests/MessagingLayoutTests.swift"],
+      "iosPlatformApis": ["SwiftUI ScrollViewReader", "keyboard avoidance", "UIAccessibility announcements"],
+      "androidApproach": "A shared chat module (engine + transport interface) that both exchange threads and DMs plug into. LazyColumn(reverseLayout=true), imePadding(), a send key map held in the ViewModel (survives retries, not process death), and a long-press menu plus an always-visible overflow action for retract (a gesture is never the only way in).",
+      "size": "XL",
+      "dependsOn": ["Exchange messaging: inbox & unread badge («Съобщения»)", "ChatKit-equivalent messaging engine"],
+      "roleOrFlagGating": "Thread parties only (404 THREAD_NOT_FOUND otherwise); block = seller only; EXCHANGE module."
+    },
+    {
+      "name": "Listing deep link from notifications",
+      "purpose": "Opens a listing by id from a push or notification (#475), or the listing's thread.",
+      "screens": ["ListingLinkView (loads by id, then shows ListingDetailView)"],
+      "endpoints": ["GET /api/t/{slug}/exchange/listings/{id}"],
+      "rules": ["Routes through AppRouter onto the exchange tab stack.", "A missing or hidden listing answers not-found, which is shown plainly."],
+      "iosFiles": ["Agrent/Exchange/ListingLinkView.swift", "Agrent/Tabs/AppRoute.swift"],
+      "iosTests": ["Tests/AppRouterTests.swift"],
+      "iosPlatformApis": ["UNUserNotificationCenter routing", "NavigationStack path"],
+      "androidApproach": "Navigation Compose deep links (navDeepLink) fed from FirebaseMessagingService notification intents (PendingIntent extras) into a single-activity router.",
+      "size": "S",
+      "dependsOn": ["Listing detail", "Push notifications & router"],
+      "roleOrFlagGating": "Not MECHANISATOR."
+    },
+    {
+      "name": "Trends price chart («Тенденции», ZarnoBorsa source)",
+      "purpose": "Charts market prices for four crops and five inputs over 1m/3m/1y/all, built on a server-chosen lead series, with an FOB comparison line, source attribution, period change and staleness warnings.",
+      "screens": ["TrendsView (AppSurface /trends)", "Commodity picker", "Range picker", "Line chart with scrub reading", "Attribution and staleness lines"],
+      "endpoints": ["GET /api/t/{slug}/trends/prices?commodity={wheat|maize|barley|sunflower|diesel|urea|dap|map|ammonium-nitrate}&range={1m|3m|1y|all} (ETag; PAST_DUE_RESTRICTED gate on the route)"],
+      "rules": [
+        "The lead series is chosen by lead() in this order: (1) the platform's typed price, (2) ZarnoBorsa EXW BG, (3) group by (region, currency, unit) preferring BG, then EU, then the freshest, (4) the national average, (5) the freshest, the longest, then by id.",
+        "The FOB line is shown beside ZarnoBorsa EXW (owner 2026-11-16).",
+        "Attribution «Източник: ZarnoBorsa.com» is a link (#627); «Източник: МЗХ / САПИ» for the ministry data.",
+        "PeriodChange over the chosen range is shown with arrows and words, never colour alone.",
+        "Staleness uses server timestamps only (generatedAt vs lastObservedAt, UTC); warn at >= 21 days.",
+        "SeriesSource / SeriesVocabulary translate the EC's English labels into Bulgarian or omit them.",
+        "Chart: LineMark, dots for sparse data, y axis not anchored at zero, 3 x-axis marks via BgDate, scrub reading.",
+        "TrendsFocus.shared lets a «Начало» tile ask for a crop."
+      ],
+      "iosFiles": ["Agrent/Trends/TrendsView.swift", "Agrent/Trends/TrendsStore.swift", "Agrent/Trends/TrendsModels.swift", "Agrent/Trends/SeriesSource.swift", "Agrent/Trends/TrendsFocus.swift", "Agrent/Design/ChartScrub.swift"],
+      "iosTests": ["Tests/TrendsTests.swift", "Tests/ZarnoBorsaSourceTests.swift", "Tests/DashboardScreenTests.swift", "Tests/ChartScrubRatchetTests.swift"],
+      "iosPlatformApis": ["Swift Charts LineMark / PointMark", "SFSafariViewController (InAppBrowser) for attribution links"],
+      "androidApproach": "Vico line chart or a custom Canvas line with drag scrub. Port the lead() selection as a pure function with the exact ordering and the ZarnoBorsaSourceTests vectors. Open attribution links with Custom Tabs. Hold the focus request in a shared SharedFlow.",
+      "size": "L",
+      "dependsOn": ["Design: Palette + chart scrub primitive", "Core: ResponseCache / CachedResource", "BgDate equivalent"],
+      "roleOrFlagGating": "Not MECHANISATOR; server past-due gate (trends restricted after the 14-day grace)."
+    },
+    {
+      "name": "News feed & topic preferences («Новини»)",
+      "purpose": "An agricultural news feed with topic filters and search, an «important» strip for «Начало», and saved topic preferences.",
+      "screens": ["NewsView (AppSurface /news)", "NewsPreferencesView", "«Начало» news strip"],
+      "endpoints": [
+        "GET /api/t/{slug}/trends/news?limit=&tags=(sorted CSV)&q=&cursor=",
+        "GET /api/t/{slug}/trends/news?sort=important (home strip)",
+        "GET /api/t/{slug}/trends/news/tags (catalogue; cached)",
+        "GET /api/me/news-preferences and PUT /api/me/news-preferences { tags } (null = never chose; not cached; saves coalesced)"
+      ],
+      "rules": [
+        "Searches are not cached; the feed's footer attribution is stripped.",
+        "The tags CSV is sorted so equal filters produce one cache key.",
+        "Preference saves are coalesced; a null preference means «never chose», which differs from an empty list."
+      ],
+      "iosFiles": ["Agrent/Trends/NewsView.swift", "Agrent/Trends/NewsStore.swift", "Agrent/Trends/NewsModels.swift", "Agrent/Trends/NewsPreferencesView.swift"],
+      "iosTests": ["Tests/NewsTopicsTests.swift", "Tests/NewsStoreTests.swift", "Tests/NewsTapeLayoutTests.swift"],
+      "iosPlatformApis": ["SwiftUI List / searchable", "InAppBrowser for articles"],
+      "androidApproach": "Paged LazyColumn plus FilterChips, a debounced (coalesced) PUT using a conflated Channel, and Custom Tabs for article links.",
+      "size": "M",
+      "dependsOn": ["Core: ResponseCache / CachedResource"],
+      "roleOrFlagGating": "Not MECHANISATOR."
+    },
+    {
+      "name": "Promotions list & lead («Оферти»)",
+      "purpose": "Shows the reviewed supplier promotions (with the ПРЗ safety wording where required) and lets a farm send a consented enquiry to the supplier.",
+      "screens": ["PromotionsView (AppSurface /offers)", "PromotionLeadSheet with consent tick"],
+      "endpoints": [
+        "GET /api/t/{slug}/offers (returns { offers }; ETag; cached; a promotion that fails to decode is dropped)",
+        "GET /api/promotions/{id}/image (fetched with the bearer; only this path is fetched)",
+        "POST /api/t/{slug}/offers/leads { promotionId, message (<=2000), consent: true } (409 PROMOTION_LEAD_ALREADY_SENT shown as done; 404 PROMOTION_NOT_AVAILABLE / PROMOTION_NOT_FOUND triggers a reload)"
+      ],
+      "rules": [
+        "Consent is an explicit tick, unticked every time the sheet opens.",
+        "Images are fetched only from the app's own /api/promotions/{id}/image route, so the bearer never leaves the server; any other mediaUrl is ignored.",
+        "ctaUrl opens in the in-app browser (InAppBrowser.opens).",
+        "validTo is a day key (yyyy-mm-dd), not an instant.",
+        "DSA Art 26: «Промоция от <company>»; for a ПРЗ the Art 66 safety wording is shown in full on its own line.",
+        "Outward write: never fired from development, CI or A11yShots."
+      ],
+      "iosFiles": ["Agrent/Promotions/PromotionsView.swift", "Agrent/Promotions/PromotionsStore.swift", "Agrent/Promotions/PromotionsAPI.swift", "Agrent/Promotions/PromotionLeadSheet.swift"],
+      "iosTests": ["Tests/PromotionsTests.swift", "Tests/AssistantPromotionTests.swift"],
+      "iosPlatformApis": ["SFSafariViewController (in-app browser)", "authenticated image loading"],
+      "androidApproach": "Coil with an OkHttp client whose auth interceptor adds the bearer ONLY for the app host plus the /api/promotions/ path prefix (an allowlist checked per request). Custom Tabs for ctaUrl. The consent checkbox resets on each sheet open.",
+      "size": "M",
+      "dependsOn": ["Core: ResponseCache / CachedResource", "In-app browser (Custom Tabs)"],
+      "roleOrFlagGating": "Reading: not MECHANISATOR. Lead: mayWrite."
+    },
+    {
+      "name": "Admin promotions console (platform farm)",
+      "purpose": "Lets the platform operator create, edit, publish and remove promotions, upload images, read leads, scan supplier leaflets into proposals, and maintain supplier companies.",
+      "screens": ["AdminPromotionsView", "AdminPromotionEditor", "AdminLeafletScanView", "AdminCompaniesView («Доставчици»)", "Leads list"],
+      "endpoints": [
+        "GET /api/t/{slug}/admin/promotions and POST /api/t/{slug}/admin/promotions (create makes a draft)",
+        "PATCH /api/t/{slug}/admin/promotions/{id} (pppRegistrationNo sent only when changed: omitted keeps it, explicit null clears it)",
+        "PUT /api/t/{slug}/admin/promotions/{id} { published } (publish or take down)",
+        "DELETE /api/t/{slug}/admin/promotions/{id} (only while leadCount == 0)",
+        "POST and DELETE /api/t/{slug}/admin/promotions/{id}/image (multipart JPEG)",
+        "GET /api/t/{slug}/admin/promotions/{id}/leads (live, never cached, PII)",
+        "POST /api/t/{slug}/admin/promotions/leaflet-scan (proposals only)",
+        "GET /api/t/{slug}/admin/companies and PATCH /api/t/{slug}/admin/companies/{id}"
+      ],
+      "rules": [
+        "Visible only on the platform farm to OWNER/ADMIN (ActiveFarm.offersPlatformPrices); the routes 404 elsewhere.",
+        "Leads are personal data: never cached on disk; a nil message is treated as a fault.",
+        "Two companies with one name are refused; a new company arrives with its first promotion.",
+        "Image pickers: PhotosPicker, camera and Files."
+      ],
+      "iosFiles": ["Agrent/Promotions/AdminPromotionsView.swift", "Agrent/Promotions/AdminPromotionEditor.swift", "Agrent/Promotions/AdminPromotionsAPI.swift", "Agrent/Promotions/AdminLeafletScanView.swift", "Agrent/Promotions/AdminCompaniesView.swift", "Agrent/Core/ActiveFarm.swift"],
+      "iosTests": ["Tests/AdminPromotionsTests.swift"],
+      "iosPlatformApis": ["PhotosUI PhotosPicker", "UIImagePickerController camera", "fileImporter (Files)", "UIImage JPEG encoding"],
+      "androidApproach": "Admin-only nav graph. PhotoPicker (PickVisualMedia), TakePicture, and OpenDocument for Files; compress to JPEG with Bitmap.compress. The repository bypasses the disk cache for leads. Could be deferred to a later phase if the operator uses the web.",
+      "size": "XL",
+      "dependsOn": ["Promotions list & lead («Оферти»)", "Documents: capture & upload helpers"],
+      "roleOrFlagGating": "Platform farm only and OWNER/ADMIN (offersPlatformPrices); server assertPlatformSupport."
+    },
+    {
+      "name": "Public farm page (/f/{handle}), share & deep link",
+      "purpose": "A native screen for a farm's public profile, opened from the board farm search, an attributed listing or an /f/{handle} link. It can be shared and can open a direct message.",
+      "screens": ["PublicFarmView (AppRoute.publicFarm)", "Share sheet", "«Пиши» direct message"],
+      "endpoints": [
+        "GET /api/public/farms/{handle} (anonymous; 404 = not public)",
+        "GET /api/public/media/{hash} (images; only this path is loaded, isOurMedia)",
+        "POST /api/social/conversations (via DirectConversationOpener when social.direct-messages is on; unfired in development)"
+      ],
+      "rules": [
+        "Cached through CachedResource, unlike the directory search, which is never cached. A failed load is asked again plainly to tell «not public» from «no signal».",
+        "Images load only from /api/public/media/{hash}.",
+        "Share link https://app.agrent.bg/f/{handle} (PublicProfileLink; host checked).",
+        "onOpenURL handles /f/{handle} (#536); project.yml declares applinks:app.agrent.bg, and the server's claim of /f/* is deferred.",
+        "Crop chips via CommodityName.freeText.",
+        "PARITY.md still says a farm opens as its web page in a Safari view; the code now pushes a native PublicFarmView (AppRoute.swift:146, FarmDirectoryRow.swift:72)."
+      ],
+      "iosFiles": ["Agrent/PublicFarm/PublicFarmView.swift", "Agrent/PublicFarm/PublicFarmAPI.swift", "Agrent/API/PublicProfileLink.swift", "Agrent/AgrentApp.swift", "Agrent/Tabs/AppRoute.swift"],
+      "iosTests": ["Tests/PublicFarmTests.swift", "Tests/FarmBrandTests.swift", "Tests/AppRouterTests.swift"],
+      "iosPlatformApis": ["ShareLink", "onOpenURL + Associated Domains (applinks)"],
+      "androidApproach": "Android App Links: an intent-filter with autoVerify for https://app.agrent.bg/f/*, which needs the server to publish /.well-known/assetlinks.json with the release SHA-256. Share with Intent.ACTION_SEND through the Sharesheet. Coil loads only allow-listed media paths.",
+      "size": "M",
+      "dependsOn": ["Feature flags store", "Direct messages (social area)"],
+      "roleOrFlagGating": "The data is public/anonymous; reachable from the board while social.public-profile is on; «Пиши» needs social.direct-messages."
+    }
+  ],
+  "crossCutting": [
+    "Money: integer minor units (cents, Long) and basis points; never Float/Double; BigDecimal only for parsing and display; round half up; EUR only and no conversion (owner 2026-10-26, 2026-11-06); never blend currencies in a total or aggregate (FarmFigures, RegionAggregate, CostSummary).",
+    "Wire decimals differ by route: exchange routes send decimals as STRINGS, grain/costs sends NUMBERS (WireDecimal); CreateCostEntry encodes Decimal as a JSON number. Parse with an explicit wire locale, never the device locale.",
+    "Dates: day keys (incurredOn sent, priceObservedAt, validTo, months YYYY-MM) are yyyy-mm-dd strings computed in the DEVICE zone; instants (expiresAt, updatedAt, generatedAt) are ISO-8601. All display goes through a single BgDate formatter (CI guard).",
+    "Locale-forced formatting: Num.text and Money.text use bg_BG explicitly (BgDate.locale), regardless of the device locale.",
+    "Write semantics: cost writes carry content-derived Idempotency-Keys and are never auto-retried; a timeout or lost answer is UNKNOWN and locks the form (answerLost); only an allowlist of URLError codes counts as never-sent (WriteOutcome). Listing create is NOT idempotent. Message send keys are per (thread, trimmed text). Insurance lead: a fresh key per attempt.",
+    "Outward-facing writes ship unfired: listing create/edit/custody, message send, lead sends, block and promotion publish are never exercised from development, CI or the screenshot fixtures (house rule).",
+    "Caching: ResponseCache stores raw bytes keyed user + farm + path + hashed query with ETag revalidation; NoURLCache for the HTTP stack; messaging, leads, admin data and searches are never written to disk; the unfiltered first board page, calculator, costs, trends, offers and the public farm page are cached.",
+    "Client headers on every request (ClientHeader.stamp): X-Agrent-Client ios/<major>.<minor> and x-agrent-client-version <contract>; the server's 426 gate. Android needs android/<major>.<minor> plus the same contract header, and the server must accept the android/ prefix.",
+    "Privacy in URLs: ids go in path segments (URLEscape.segment) because the URL is logged; DELETE bodies rather than path ids where a third party's id would appear (server convention).",
+    "Errors: every server code goes through UserMessage into a Bulgarian sentence ending with a full stop (LISTING_*, THREAD_*, BLOCK_SELLER_ONLY, INVOICE_*, COST_*, PROMOTION_*, MODULE_DISABLED, PAST_DUE_RESTRICTED, AI_BUDGET_*, UNKNOWN_COMMODITY, planLimitReached); the server's English text is never shown.",
+    "Role and module gating: mayWrite / mayAdmin fail open while the role is unknown (the server is the authority); MECHANISATOR is locked out of calculator, exchange, trends, news and offers (AppSurface.isOperatorAllowed); server modules GRAIN and EXCHANGE answer MODULE_DISABLED.",
+    "Payment refusals (App Store 3.1.1, and Google Play's equivalent): PAST_DUE_RESTRICTED (exchange, trends) and plan-limit refusals are statements only, with no link or route to pay.",
+    "Feature flags (server-resolved, read from /api/auth/me via FeatureFlags.shared): social.public-profile, social.direct-messages, social.channels, assistant.enabled. Fail closed (hidden) when unknown.",
+    "Accessibility: Voice Control names via A11y.Spoken (Cyrillic first), accessibilityInputLabels on sheet confirm/cancel (CI guard), one-stop rows with A11y.sentence, no «·» read aloud (MetaSeparator), charts with an accessible summary and per-bar values, extended undo windows under VoiceOver or Switch Control, announcements on failure, Reduce Motion respected, no-break spaces between a number and its unit.",
+    "Shared vocabulary guards: CommodityName for every commodity label (a file using .commodity must use CommodityName), Palette-only colours, BgDate-only dates, MetaSeparator-only interpuncts, ScreenAction placement top-right (owner 2026-11-06).",
+    "Sign-out resets every per-user singleton (ExchangeUnreadStore, focus stores, caches) through SessionReset.resetUserState; a test fails when a new singleton is not registered.",
+    "Route contract: every path the client builds must exist in agri-saas src/generated/route-inventory.json (RouteContractTests against Tests/Contract/agri-saas-routes.txt).",
+    "Usage telemetry: UsageEvents.note on surface opens (own server, no third-party analytics). No haptics are used anywhere in this area."
+  ],
+  "traps": [
+    {
+      "trap": "Decimal fields are strings on exchange routes but numbers on grain/costs.",
+      "evidence": "Agrent/API/ExchangeModels.swift and WireDecimal (Tests/WireDecimalTests.swift); CreateCostEntry in Agrent/API/CostModels.swift encodes Decimal as a JSON number.",
+      "androidImplication": "Per-DTO serializers: a custom KSerializer<BigDecimal> that accepts both string and number on read, and writes a number only for costs. Never use Double."
+    },
+    {
+      "trap": "Day keys must not be decoded as instants, and the day sent must be the device-zone day.",
+      "evidence": "priceObservedAt decoded as Date failed the whole defaults payload; incurredOn sent through BgDate.isoDay because GMT once shifted the day (Agrent/Calculator/NewCostView.swift, Agrent/API/OverheadModels.swift).",
+      "androidImplication": "Model day keys as String or LocalDate; compute with LocalDate.now(ZoneId.systemDefault()); never Instant.toString().take(10)."
+    },
+    {
+      "trap": "Number formatting follows the device locale unless it is forced.",
+      "evidence": "Num.text forces bg_BG via BgDate.locale after a CI runner printed «32.4» instead of «32,4».",
+      "androidImplication": "Always pass Locale(\"bg\",\"BG\") (or Locale.forLanguageTag(\"bg-BG\")) to NumberFormat; add a test run under Locale.US."
+    },
+    {
+      "trap": "The cost idempotency key hashes canonical JSON with sorted keys.",
+      "evidence": "Agrent/API/CostIdempotencyKey.swift: SHA-256 over a length-prefixed nonce plus JSONEncoder .sortedKeys; the first 16 bytes are rendered as a v4-shaped UUID (Tests/CostIdempotencyTests.swift).",
+      "androidImplication": "kotlinx.serialization keeps declaration order and formats numbers differently, so write a canonical encoder (recursively sorted keys, Decimal rendering identical to Swift's) and pin golden vectors copied from the iOS tests. It does not have to be byte-identical across platforms; one phone only needs determinism with itself, but sharing vectors catches drift."
+    },
+    {
+      "trap": "A timeout on a cost or listing write means unknown, not failed, and must not be retried.",
+      "evidence": "Agrent/Core/WriteOutcome.swift (.neverSent allowlist); the cost sheet locks on answerLost; listing create has idempotencyKey: nil (Agrent/API/ExchangeAPI.swift:75).",
+      "androidImplication": "Disable OkHttp retryOnConnectionFailure and any retry interceptor for these calls; classify UnknownHostException or ConnectException before the write as never-sent and SocketTimeoutException after the write as unknown."
+    },
+    {
+      "trap": "The 401 refresh replay must reuse the same Idempotency-Key.",
+      "evidence": "APIClient.send replays after a token refresh with the original key (Agrent/API/CalculatorAPI.swift doc at line ~129).",
+      "androidImplication": "Use an OkHttp Authenticator that rebuilds the request with the original headers, so the Idempotency-Key is copied, not re-minted."
+    },
+    {
+      "trap": "A filter change must not continue paging the previous query, and late answers must be dropped.",
+      "evidence": "ExchangeStores keeps lastAsked and pages shownQuery (#673); Tests/ExchangePagingTests.swift.",
+      "androidImplication": "Snapshot the query with the cursor; cancel the in-flight Job on a new query (collectLatest/flatMapLatest) and compare a generation id before applying results."
+    },
+    {
+      "trap": "Never blend currencies.",
+      "evidence": "RegionAggregate per-currency prices; FarmFigures one line per currency; CostCurrency folds EURO spellings into EUR but keeps lev separate (Agrent/Exchange/RegionAggregate.swift, Agrent/Calculator/FarmFigures.swift).",
+      "androidImplication": "Map<Currency, Long> aggregates throughout; tests with mixed-currency fixtures."
+    },
+    {
+      "trap": "Messaging, leads and admin data must never reach disk.",
+      "evidence": "House rule (CLAUDE.md: 'messaging and admin data never touch disk'); the conversation is polled from memory (Agrent/Exchange/MessagingStores.swift).",
+      "androidImplication": "Do not put threads or leads in Room or a disk cache. Set OkHttp with no Cache. Exclude these screens from auto backup (no file writes). Clear in-memory stores on sign-out."
+    },
+    {
+      "trap": "The bearer must not leak to third-party image hosts.",
+      "evidence": "Promotions fetch only /api/promotions/{id}/image; public pages only /api/public/media/{hash} (isOurMedia).",
+      "androidImplication": "Coil ImageLoader with an interceptor that adds Authorization only for host app.agrent.bg AND an allow-listed path prefix; ignore other mediaUrl values."
+    },
+    {
+      "trap": "PublicFarmView caches while the farm directory does not, and PARITY.md is stale about it.",
+      "evidence": "Agrent/PublicFarm/PublicFarmView.swift uses CachedResource; directory not cached (PARITY.md 'Not cached'); PARITY.md:1642 says a farm opens as its web page, yet AppRoute.swift:146 pushes the native PublicFarmView.",
+      "androidImplication": "Mirror the code, not the PARITY prose; ask the owner whether a withdrawn farm's page may linger in the cache."
+    },
+    {
+      "trap": "iOS has no DSA notice («Сигнализирай») and no person-block control.",
+      "evidence": "No report/notices/social/blocks call anywhere in Agrent/ (grep). The server has POST /api/social/reports, POST /api/public/notices and /api/social/blocks (agri-saas CLAUDE.md P5.2a/P5.2b/P5.3).",
+      "androidImplication": "Google Play's User Generated Content policy requires in-app reporting and blocking for UGC (listings, messages). The Android app probably needs these at launch, which would make it AHEAD of iOS; owner ruling needed."
+    },
+    {
+      "trap": "Seller accept/decline of inquiries is missing on iOS.",
+      "evidence": "agri-saas src/app/api/t/[tenantSlug]/exchange/inquiries/[inquiryId]/route.ts (PATCH ACCEPTED|DECLINED); iOS only lists sent inquiries and stopped sending them (PARITY.md Gap 7).",
+      "androidImplication": "Do not build it unless ruled; keep the strict mirror."
+    },
+    {
+      "trap": "The server's listings filter is wider than iOS uses.",
+      "evidence": "agri-saas src/app/api/t/[tenantSlug]/exchange/listings/route.ts accepts side/kind/commodity; iOS sends only q, minTonnes, maxTonnes, region, cursor.",
+      "androidImplication": "Mirror iOS's parameters; RouteContract tests only check paths, not params."
+    },
+    {
+      "trap": "Region filter CSV order and the cache key.",
+      "evidence": "The region CSV is sorted before sending (ExchangeAPI listing query builder, line ~44).",
+      "androidImplication": "Sort the codes before joining, or equal filters produce different URLs and cache misses."
+    },
+    {
+      "trap": "Edit listing needs explicit nulls and a verbatim updatedAt.",
+      "evidence": "PUT /exchange/listings/{id} is a full replacement; LISTING_MODIFIED on mismatch (Tests/ListingEditTests.swift).",
+      "androidImplication": "kotlinx.serialization explicitNulls must be true for this request; keep updatedAt as a raw String."
+    },
+    {
+      "trap": "Lenient enums: one unknown value must not fail a list.",
+      "evidence": "CostCategory and Uncertainty are LenientDecodable with an unknown case; promotions and invoice lines that fail to decode are dropped and counted (Tests/DecoderToleranceTests.swift).",
+      "androidImplication": "A custom enum serializer with an UNKNOWN fallback and per-element tolerant list decoding (decode JsonArray elements individually)."
+    },
+    {
+      "trap": "Unread state is per session and farm, and leaks across sign-outs if not reset.",
+      "evidence": "ExchangeUnreadStore is guarded by session epoch and farm; Tests/SignOutHygieneTests.swift.",
+      "androidImplication": "Register every singleton with a SessionReset; add a test that fails on an unregistered singleton (reflection over a registry, or a lint rule)."
+    },
+    {
+      "trap": "PAST_DUE and plan limits must never route to payment.",
+      "evidence": "App Store 3.1.1 note in agri-saas CLAUDE.md (#1490); UserMessage words PAST_DUE_RESTRICTED as a statement.",
+      "androidImplication": "Google Play Payments policy is similar for digital subscriptions: show statements only, no link to the web billing portal, unless the owner rules otherwise."
+    },
+    {
+      "trap": "Invoice scanning spends AI budget.",
+      "evidence": "agri-saas src/app-layer/usecases/invoice-scan.ts calls assertAiBudget and the Anthropic API directly; iOS never retries the scan.",
+      "androidImplication": "No automatic retry, and no WorkManager re-upload; the user decides."
+    },
+    {
+      "trap": "Polling must respect Retry-After and stop in the background.",
+      "evidence": "ChatPolicy: inbox every 30 s, conversation every 5 s, a 429 waits max(Retry-After, interval) (Agrent/ChatKit/ChatPolicy.swift).",
+      "androidImplication": "Use repeatOnLifecycle(STARTED) for polling loops; parse Retry-After seconds; never poll from a background service."
+    }
+  ],
+  "openQuestions": [
+    {
+      "question": "Should Android ship DSA reporting («Сигнализирай») and person-blocking on listings and messages even though iOS has neither?",
+      "why": "Google Play's UGC policy expects in-app report and block for user-generated content; the server already supports both (POST /api/social/reports, /api/social/blocks). A strict mirror risks review rejection.",
+      "options": ["Ship report + block on Android at launch (ahead of iOS) and file an iOS parity issue", "Strict mirror: omit both, and risk Play review", "Ship report only (a legal duty, not flag-gated); block behind social.person-blocks"],
+      "recommended": "Ship report + block on Android at launch (ahead of iOS) and file an iOS parity issue"
+    },
+    {
+      "question": "Which document scanner should Android use for invoice scanning?",
+      "why": "iOS uses VisionKit's document camera to make a PDF; Android has no system equivalent without Google Play services.",
+      "options": ["ML Kit Document Scanner (GmsDocumentScanning, needs Play services, no camera permission, outputs PDF)", "CameraX with a custom edge-detection UI", "Photo only (TakePicture/PhotoPicker), server reads the image"],
+      "recommended": "ML Kit Document Scanner (GmsDocumentScanning, needs Play services, no camera permission, outputs PDF)"
+    },
+    {
+      "question": "How should the exchange oblast map be rendered?",
+      "why": "iOS draws bundled pre-projected polygons on Canvas with no map SDK; Android could do the same or use MapLibre.",
+      "options": ["Compose Canvas over the same bg-map-geometry.json", "MapLibre with GeoJSON layers", "Google Maps SDK"],
+      "recommended": "Compose Canvas over the same bg-map-geometry.json"
+    },
+    {
+      "question": "Is the admin promotions console (platform farm only) in scope for the Android mirror, and in which phase?",
+      "why": "It is XL, serves one operator, and is also available on the web.",
+      "options": ["Include in a late phase", "Defer indefinitely (web only)", "Include in the market phase"],
+      "recommended": "Include in a late phase"
+    },
+    {
+      "question": "Should seller accept/decline of inquiries be added on Android?",
+      "why": "The server has PATCH /exchange/inquiries/{id}; iOS removed sending inquiries and never had accept/decline, relying on threads.",
+      "options": ["No, mirror iOS", "Yes, on both platforms"],
+      "recommended": "No, mirror iOS"
+    },
+    {
+      "question": "Does the insurance premium preview belong to the market phase or the farm-risk phase?",
+      "why": "The code lives in Agrent/FarmRisk but the focus list names it here; phase placement affects dependencies (parcels, risk readings).",
+      "options": ["Farm-risk phase", "Market phase"],
+      "recommended": "Farm-risk phase"
+    },
+    {
+      "question": "Should direct-message rows be merged into the exchange inbox on Android from day one?",
+      "why": "iOS merges them (owner 2026-11-13) behind social.direct-messages, which needs the social/DM area built first.",
+      "options": ["Yes, once the DM module exists (sequence DMs before or alongside the exchange inbox)", "Exchange threads only at first, add DMs later"],
+      "recommended": "Yes, once the DM module exists (sequence DMs before or alongside the exchange inbox)"
+    },
+    {
+      "question": "How will QA exercise outward-facing writes (listing create, message send, leads) that must ship unfired?",
+      "why": "House rule: the owner makes the first real send; Android needs fixture-backed tests without hitting production.",
+      "options": ["Fixture URL interceptor (a debug-only MockWebServer/OkHttp interceptor mirroring FixtureURLProtocol) plus owner's first real send", "A staging tenant on production", "A separate staging server"],
+      "recommended": "Fixture URL interceptor (a debug-only MockWebServer/OkHttp interceptor mirroring FixtureURLProtocol) plus owner's first real send"
+    },
+    {
+      "question": "Which chart library should Android use for the cost and trends charts?",
+      "why": "iOS uses Swift Charts with a custom scrub; Android options trade dependency weight against accessibility control.",
+      "options": ["Vico (Compose-native)", "Custom Compose Canvas charts", "MPAndroidChart (View-based)"],
+      "recommended": "Vico (Compose-native)"
+    },
+    {
+      "question": "Should Android claim /f/* App Links now, given iOS's claim is deferred server-side?",
+      "why": "App Links need /.well-known/assetlinks.json with the release signing certificate fingerprint published by agri-saas.",
+      "options": ["Yes, ship the intent-filter and ask agri-saas to publish assetlinks.json", "Defer like iOS, handle only in-app routes"],
+      "recommended": "Defer like iOS, handle only in-app routes"
+    },
+    {
+      "question": "How should the client version header identify Android to the server's 426 gate and telemetry?",
+      "why": "ClientHeader stamps X-Agrent-Client ios/<major>.<minor>; the server may parse the prefix.",
+      "options": ["android/<major>.<minor> with the same contract version header (server change if the prefix is validated)", "Reuse the ios/ prefix"],
+      "recommended": "android/<major>.<minor> with the same contract version header (server change if the prefix is validated)"
+    }
+  ]
+}

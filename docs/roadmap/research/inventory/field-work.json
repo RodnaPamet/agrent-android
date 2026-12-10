@@ -1,0 +1,1547 @@
+{
+  "area": "field-work",
+  "summary": "Field work is the operational core and the only area that writes offline: the БАБХ ДНЕВНИК journal (server-folded treatment rows, filters, read-only detail with HTML notes, undo-window deletes, campaign/treatment PDFs, treatment map), the «Ново мероприятие» flow for SPRAY/FERTILIZE/SEED treatments and PRUNE/CULTIVATE/HARVEST activities (fields -> place by crop with GPS auto-tick -> check -> save via TreatmentAttempt), finish/abandon and If-Match corrections; tasks (list, detail, two-step create with parcel links, edit, close with weed observations, comments, single and bulk undo deletes, task maps); field-operation line marks guarded by If-Match with an offline queue and conflict cards; machines (OWNER/ADMIN live fleet polled every 60 s, day routes and worked parcels that prefill a treatment, trackers with IMEI Luhn and driver consent, task machines); and the MECHANISATOR home (whole-farm map with task badges and their own /farm-tasks queue). Two write kinds go through the persistent outbox — journal treatments/activities (Idempotency-Key = handle, original-body replay, shortfall retention) and line marks (If-Match seen version, no key, 409 parked as a conflict) — with owner/farm attribution, queue-wide 429 pause and 426 build state. Task create, links, assign and bulk delete are deliberately non-idempotent and never auto-retried. No journal photos and no free-form journal create exist on iOS.",
+  "features": [
+    {
+      "name": "Journal list (Земеделски дневник)",
+      "purpose": "The farm's БАБХ ДНЕВНИК as one keyset-paged list; a treatment's per-parcel entries arrive server-folded into one row; shows waiting (outbox) and partially recorded treatments.",
+      "screens": [
+        "Journal tab: JournalListView «Земеделски дневник»",
+        "Section «Още не са на сървъра» (QueuedTreatmentRow)",
+        "Undo bar «Отмени»"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/journal?limit=50[&type=][&crop=][&locationId=][&occurredFrom=][&occurredTo=][&cursor=] -> {rows,nextCursor} (decodeList also accepts a bare array, decided by first non-whitespace byte)"
+      ],
+      "rules": [
+        "Only the UNFILTERED first page is cached (ResponseCache, cache-first via CachedResource.loadShowingCacheFirst); filtered pages and «Покажи още» pages are network-only and never cached.",
+        "An `asked` filter guard drops answers to a filter the user has since changed (stale response must not overwrite).",
+        "«Покажи още» is an explicit button, not infinite scroll; loadMore de-duplicates by id and has its own loadMoreError, never replacing the list state.",
+        "Section header «Показани N записа» while hasMore.",
+        "Server folds a treatment's per-parcel entries (agri-saas #1799) into one row with a `treatment` object (JournalTreatment); every treatment field is decoded leniently; isTreatment = parcelCount > 0.",
+        "Row headline = displayTitle: folded productName, else title, else «Без заглавие»; missing occurredAt reads «Без дата».",
+        "LogEntryType has 10 cases + unknown (LenientDecodable, label «Друг вид»); LogEntryStatus PLANNED/DONE/unknown; labels verbatim from web bg.json; title and occurredAt are nullable.",
+        "Treatment row lines: parcels · area, block names, «Най-ранно прибиране» (BgDate), partial «Записани X от Y парцела» label, amber when stalled.",
+        "Waiting section = outbox treatment rows for the open farm not already listed (match by treatmentGroupId); list reloads when a queued treatment leaves the queue and on JournalChanges.revision.",
+        "Task-written entries are hidden from the journal (owner 2026-10-10, #256).",
+        "«Нов запис» toolbar action shown when mayWrite ?? true, regardless of list load state (#384); opens TreatmentEntryFlow sheet; onDismiss removes generated PDFs.",
+        "States: «Зареждане…», ErrorState with retry, empty «Няма записи», filtered-empty «Няма записи, отговарящи на филтрите» + «Изчисти филтрите».",
+        "Row a11y label assembled from values (A11y.sentence) without rendered separators; MetaSeparator for the visible ·.",
+        "JournalChanges is a revision counter singleton holding no user data (SignOutHygieneTests lists it as deliberately not reset)."
+      ],
+      "iosFiles": [
+        "Agrent/Journal/JournalStore.swift",
+        "Agrent/Journal/JournalListView.swift",
+        "Agrent/Journal/JournalChanges.swift",
+        "Agrent/Journal/QueuedTreatmentRow.swift",
+        "Agrent/API/JournalAPI.swift",
+        "Agrent/API/Models.swift"
+      ],
+      "iosTests": [
+        "Tests/JournalFilterTests.swift",
+        "Tests/JournalFoldTests.swift",
+        "Tests/LogEntryTypeTests.swift",
+        "Tests/DecodeToSpecTests.swift",
+        "Tests/OutboxTreatmentTests.swift",
+        "Tests/ActivityRowTests.swift",
+        "Tests/PagedResponseTests.swift",
+        "Tests/SignOutHygieneTests.swift",
+        "Tests/CacheFirstTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI List/refreshable",
+        "Swift Observation (@Observable @MainActor)",
+        "AccessibilityNotification.Announcement"
+      ],
+      "androidApproach": "Compose LazyColumn + ViewModel(StateFlow<LoadState>). Repository mirrors CachedResource: emit cached first page (stale) then network; cache only the unfiltered first page in the user+farm-keyed ResponseCache equivalent. Explicit «Покажи още» button item. kotlinx.serialization with a lenient decoder: unknown enum -> UNKNOWN, nullable title/occurredAt, every treatment field optional. Observe outbox Flow for the waiting section.",
+      "size": "L",
+      "dependsOn": [
+        "API client with ClientHeader stamping",
+        "ResponseCache (user+farm keyed)",
+        "Offline outbox core",
+        "CurrentUser permissions (mayWrite)",
+        "BgDate/Plural/A11y helpers"
+      ],
+      "roleOrFlagGating": "Readable by every role except MECHANISATOR (journal is outside the operator API allowlist farm-tasks|field-operations|tasks|locations|agro). «Нов запис» offered when permissions.canWrite (fails open when unknown)."
+    },
+    {
+      "name": "Journal filters",
+      "purpose": "Filter the journal by entry type, crop, block and period (owner 2026-10-09, #252).",
+      "screens": [
+        "JournalFilterSheet («Филтри» sheet with Тип/Култура/Блок/Период, custom От/До)",
+        "JournalFilterSummary row under the toolbar"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/locations (blocks; FIELD kind only)",
+        "GET /api/t/{slug}/locations/{id}/parcels (crops per block, max 4 parallel)",
+        "GET /api/t/{slug}/journal?type=&crop=&locationId=&occurredFrom=&occurredTo=&limit=50"
+      ],
+      "rules": [
+        "Draft is applied only on «Покажи»; the toolbar icon is filled when active and its a11y value says «активни».",
+        "crop sends ALL stored spellings of a crop comma-joined (grouped by CommodityName.freeText); options exclude empty, >200 chars, containing commas, or untrimmed spellings.",
+        "Block options: kind nil or FIELD only.",
+        "Periods: «Всяка дата», «Последните 30 дни», «Тази година», «Избран период»; occurredFrom/occurredTo are ISO instants at device-calendar day edges (end = last millisecond of the day).",
+        "Crop options built once per screen unless cropsIncomplete (a block read failed); a stale choice stays visible in options.",
+        "Summary facts «Тип: …», «Култура: …», «Блок: …», «Период: …»."
+      ],
+      "iosFiles": [
+        "Agrent/API/JournalFilter.swift",
+        "Agrent/Journal/JournalFilterSheet.swift",
+        "Agrent/Journal/JournalFilterSummary.swift",
+        "Agrent/Journal/JournalFilterOptions.swift"
+      ],
+      "iosTests": [
+        "Tests/JournalFilterTests.swift",
+        "Tests/CommodityNameTests.swift",
+        "Tests/BgDateTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI sheet/Picker/DatePicker",
+        "Calendar (device day edges)"
+      ],
+      "androidApproach": "ModalBottomSheet with draft state hoisted in the ViewModel; Material3 DatePicker (custom range) behind the platform DatePicker wrapper used app-wide; query built by a pure JournalFilter.query() function shared with tests; CommodityName grouping in a pure Kotlin port.",
+      "size": "M",
+      "dependsOn": [
+        "Journal list",
+        "CommodityName port",
+        "BgDate port",
+        "Locations/parcels reads (cache-first)"
+      ],
+      "roleOrFlagGating": "Same as journal list."
+    },
+    {
+      "name": "Journal entry detail",
+      "purpose": "Read-only view of one entry: kind, date, status, treatment facts, notes, correction trail, progress of an unfinished treatment, PDF.",
+      "screens": [
+        "JournalDetailView (pushed from list)",
+        "UnfinishedTreatmentSection",
+        "TreatmentCorrectionsSection («Корекции» trail)"
+      ],
+      "endpoints": [
+        "(no GET of the entry; detail is built from the list row)",
+        "GET /api/t/{slug}/journal/treatments/{handle} (progress: parcelCount/completedCount/complete, taskIds)",
+        "GET /api/t/{slug}/journal/treatments/{handle}/corrections (≤50)",
+        "GET /api/t/{slug}/journal/activities/{handle}/corrections",
+        "GET /api/t/{slug}/journal/treatments/{handle}/farm-record (БАБХ PDF, SPRAY/FERTILIZE only)",
+        "GET /api/t/{slug}/journal/activities/{handle}/campaign-diary (activity PDF)"
+      ],
+      "rules": [
+        "Entry PUT/PATCH/DELETE of a manual entry are deliberately NOT wired here (deletion is the list swipe).",
+        "Notes are HTML -> RichText.plainText: only recognised tags stripped, entities always decoded; «Бележки» / «Няма бележки по този запис.».",
+        "Treatment facts: Прибрано (kg), Доза (doseText, spoken doseSpoken), Вредител, Фенофаза/BBCH, Техника, Карантинен срок, Най-ранна дата за прибиране, Парцели, area label by kind, Блок/Блокове.",
+        "isApplication = kind nil or SPRAY/FERTILIZE/SEED; isInBabhRegister excludes SEED (no БАБХ PDF for sowing).",
+        "Toolbar «Коригирай» (when TreatmentCorrection/ActivityCorrection.offered) and «Изтегли PDF» or «Дневник на стопанството» for activities.",
+        "«Виж на картата» pushes the treatment map route."
+      ],
+      "iosFiles": [
+        "Agrent/Journal/JournalDetailView.swift",
+        "Agrent/Core/RichText.swift",
+        "Agrent/Journal/Treatment/UnfinishedTreatmentSection.swift",
+        "Agrent/Journal/Treatment/TreatmentCorrectionsSection.swift",
+        "Agrent/Journal/Treatment/TreatmentDocument.swift",
+        "Agrent/Journal/Treatment/TreatmentDocumentButton.swift"
+      ],
+      "iosTests": [
+        "Tests/RichTextTests.swift",
+        "Tests/TreatmentFinishTests.swift",
+        "Tests/EmptyGroupTaskTests.swift",
+        "Tests/TreatmentCorrectionTests.swift",
+        "Tests/ActivityDiaryTests.swift",
+        "Tests/ActivityRowTests.swift",
+        "Tests/FarmRecordTests.swift"
+      ],
+      "iosPlatformApis": [
+        "QuickLook (QLPreviewController for PDF)",
+        "FileManager temporary directory"
+      ],
+      "androidApproach": "Compose detail screen fed by the list item (nav argument via shared ViewModel or saved-state id lookup); RichText port to Kotlin with the same tag allowlist and Html.fromHtml-free entity decoding (pure function so tests match iOS fixtures). PDF via the shared document viewer (PdfRenderer in-app or ACTION_VIEW through FileProvider; see open question).",
+      "size": "M",
+      "dependsOn": [
+        "Journal list",
+        "PDF document viewer",
+        "Treatment correction",
+        "Treatment finish/abandon",
+        "Treatment map"
+      ],
+      "roleOrFlagGating": "Readable by journal readers; correction/finish/abandon gated per their features."
+    },
+    {
+      "name": "Journal row removal with undo",
+      "purpose": "Swipe «Изтрий» on a treatment or a manual entry, confirm, 5-second «Отмени» window, then one DELETE (owner 2026-10-24, #411: no «Кошче»).",
+      "screens": [
+        "Swipe trailing action (no full swipe)",
+        "Alert «Сигурни ли сте, че искате да изтриете записа?»",
+        "Undo bar «Отмени»",
+        "Refusal alert «Мероприятието не е изтрито»"
+      ],
+      "endpoints": [
+        "DELETE /api/t/{slug}/journal/treatments/{handle} (404 TREATMENT_NOT_FOUND = already gone)",
+        "DELETE /api/t/{slug}/journal/{id} (manual entry erase, owner 2026-11-02; 404 JOURNAL_ENTRY_NOT_FOUND = gone)"
+      ],
+      "rules": [
+        "Key = treatmentGroupId for treatment rows; `entry:<id>` for manual rows (pendingCount == 0 && lineCount == 0); nil (not removable) otherwise.",
+        "Offered when mayWrite and (manual row, or treatment.mayDelete ?? true).",
+        "Row hidden at once; DELETE sent only after the window (5 s; 20 s while VoiceOver or Switch Control runs); app killed inside the window sends nothing.",
+        "A second confirmed delete inside the window sends the first immediately (the bar names one item).",
+        "Timer task holds a STRONG reference to the store so leaving the screen inside the window still sends (#672).",
+        "Refusal restores the row with the server's UserMessage; removing a treatment also forgets its outbox row; row stays hidden until the next fresh read.",
+        "Announcement for VoiceOver that the only way back is «Отмени»."
+      ],
+      "iosFiles": [
+        "Agrent/Journal/TreatmentRemoval.swift",
+        "Agrent/Journal/JournalListView.swift"
+      ],
+      "iosTests": [
+        "Tests/TreatmentRemovalTests.swift",
+        "Tests/ActivityRowTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UIAccessibility.isVoiceOverRunning / isSwitchControlRunning",
+        "Swift Task.sleep timers"
+      ],
+      "androidApproach": "SwipeToDismissBox (end-to-start, threshold that never auto-commits) + AlertDialog + Snackbar-like undo bar. The pending deletion must live in an application-scoped coroutine/singleton (not viewModelScope), otherwise leaving the screen cancels the send. Window = 20 s when AccessibilityManager reports touch exploration or Switch Access enabled (or use getRecommendedTimeoutMillis floor 20 s).",
+      "size": "M",
+      "dependsOn": [
+        "Journal list",
+        "Offline outbox core (forget treatment row)",
+        "Undo-removal coordinator (shared with tasks/parcel history/costs)"
+      ],
+      "roleOrFlagGating": "mayWrite; treatment rows additionally treatment.mayDelete != false."
+    },
+    {
+      "name": "Farm record PDF (Дневник на стопанството)",
+      "purpose": "Download the campaign ДНЕВНИК НА СТОПАНСТВОТО PDF per campaign year; replaced the per-block БАБХ PDF (owner 2026-10-25, #436).",
+      "screens": [
+        "FarmRecordSheet from journal toolbar «Дневник (PDF)»",
+        "PDF preview"
+      ],
+      "endpoints": [
+        "POST /api/t/{slug}/reports/campaign-diary?campaign=YYYY-YYYY (empty body; long running; document session)"
+      ],
+      "rules": [
+        "Campaign runs 1 Oct to 30 Sep on the Europe/Sofia calendar; offer the current campaign plus the 4 previous.",
+        "Response must start with %PDF; otherwise treated as an error.",
+        "REGISTER_EMPTY_FOR_PERIOD -> «Няма записи за този период.» / «Няма записи за тази кампания.».",
+        "Temporary file (farm-record dir) removed when the presenting sheet is dismissed.",
+        "Uses a longer-timeout document session (not the default API session)."
+      ],
+      "iosFiles": [
+        "Agrent/Journal/FarmRecordSheet.swift",
+        "Agrent/API/FarmRecordAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/FarmRecordTests.swift",
+        "Tests/DocumentsTests.swift",
+        "Tests/RouteContractTests.swift",
+        "Tests/BgDateTests.swift"
+      ],
+      "iosPlatformApis": [
+        "QuickLook",
+        "FileManager temporaryDirectory",
+        "URLSession with long timeout"
+      ],
+      "androidApproach": "Separate OkHttp client/call timeout for document requests; write to cacheDir/farm-record, delete on viewer dismissal; magic-byte check; campaign list computed by a pure function using ZoneId Europe/Sofia.",
+      "size": "M",
+      "dependsOn": [
+        "PDF document viewer",
+        "API client (document session)"
+      ],
+      "roleOrFlagGating": "Journal readers (not MECHANISATOR)."
+    },
+    {
+      "name": "Treatment map («Виж на картата»)",
+      "purpose": "Show the parcels a recorded treatment covered, by block, on a map (#399, owner 2026-10-22).",
+      "screens": [
+        "TreatmentMapView"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/journal/treatments/{handle} -> taskIds",
+        "GET /api/t/{slug}/field-operations/{taskId} per block (cached)"
+      ],
+      "rules": [
+        "Any block read failure fails the whole map (no partial map presented as complete).",
+        "List of parcels grouped by block; tapping a row frames that parcel.",
+        "Can also be built from the saved screen's fields (init(fields:))."
+      ],
+      "iosFiles": [
+        "Agrent/Journal/TreatmentMapStore.swift",
+        "Agrent/Journal/TreatmentMapView.swift"
+      ],
+      "iosTests": [
+        "Tests/TreatmentMapTests.swift"
+      ],
+      "iosPlatformApis": [
+        "MapKit (SwiftUI Map, MapPolygon)"
+      ],
+      "androidApproach": "Compose map composable from the app-wide map decision (polygons with holes, framing); store logic as pure Kotlin with fetch seams.",
+      "size": "M",
+      "dependsOn": [
+        "Map/parcel geometry platform",
+        "Field operation read"
+      ],
+      "roleOrFlagGating": "Journal readers."
+    },
+    {
+      "name": "New treatment flow: fields step (Ново мероприятие)",
+      "purpose": "Step one of recording done work: kind SPRAY «Пръскане» / FERTILIZE «Торене» / SEED «Сеитба» or an activity, date, product, registration, pest, dose, unit, technique, quarantine, phenophase, harvest kg.",
+      "screens": [
+        "TreatmentEntryFlow sheet",
+        "TreatmentFieldsView «Ново мероприятие»"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/items (catalogue; cache-first)",
+        "GET /api/t/{slug}/units?measure=RATE (rate units; cache-first)"
+      ],
+      "rules": [
+        "Date may not be in the future (done work only, owner 2026-10-13).",
+        "Problems in order: futureDate, productMissing/product sentence (TypedProduct: existing/new/empty/wrongKind/sample), registrationMissing for a NEW spray product («Рег. № по ЗЗР»), pestMissing, dose missing or ≤ 0, unitMissing, quarantineMissing, phenophaseTooLong (>64), harvestMissing.",
+        "SEED uses «Сорт» and «Сеитбена норма»; product category split is a NEGATION: FERTILIZER vs everything else (incl. AMENDMENT).",
+        "Prefill (assistant draft #663, machine day, parcel history) fills quarantine/unit only into untouched fields.",
+        "«Напред» disabled with an a11y hint naming the first problem.",
+        "Examples: pest «напр. Листни въшки»; phenophase «напр. BBCH 25 или братене» (owner 2026-11-15).",
+        "Activity kinds: PRUNE «Резитба», CULTIVATE «Обработка на почвата», HARVEST «Прибиране на реколтата»."
+      ],
+      "iosFiles": [
+        "Agrent/Journal/Treatment/TreatmentEntryFlow.swift",
+        "Agrent/Journal/Treatment/TreatmentDraft.swift",
+        "Agrent/Journal/Treatment/TreatmentFieldsView.swift",
+        "Agrent/Journal/Treatment/ActivityKind.swift",
+        "Agrent/Journal/Treatment/OperationReferenceStore.swift",
+        "Agrent/API/OperationModels.swift"
+      ],
+      "iosTests": [
+        "Tests/TreatmentEntryTests.swift",
+        "Tests/ActivityEntryTests.swift",
+        "Tests/SowingTests.swift",
+        "Tests/TypedProductTests.swift",
+        "Tests/ItemsDecodeTests.swift",
+        "Tests/AssistantCompleteTreatmentTests.swift",
+        "Tests/CacheFirstTests.swift",
+        "Tests/HapticSiteTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Form/TextField/DatePicker",
+        "interactiveDismissDisabled while saving"
+      ],
+      "androidApproach": "Full-screen dialog/nav graph with 4 destinations (fields, place, check, saved); TreatmentDraft as an immutable Kotlin data class with a pure problems() function ported 1:1 so JVM unit tests mirror TreatmentEntryTests; block back/dismiss while saving (BackHandler + dialog properties).",
+      "size": "L",
+      "dependsOn": [
+        "Catalogue items/units reads",
+        "CommodityName",
+        "Area/WireDecimal/Num formatters"
+      ],
+      "roleOrFlagGating": "mayWrite (MECHANISATOR has canWrite false and /journal outside its allowlist)."
+    },
+    {
+      "name": "New treatment flow: place step (crop and parcels)",
+      "purpose": "Choose the crop, then the parcels treated, on a map and in a list, with optional partial area per parcel.",
+      "screens": [
+        "TreatmentPlaceView (map + list, «Продължи» bar)",
+        "TreatmentParcelMap",
+        "ParcelTargetButton / MapLocationButton"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/parcels/by-crop (crop totals)",
+        "GET /api/t/{slug}/parcels/by-crop?crop=<value> (one call per stored spelling; all-or-nothing; cached; warm() prefetch)"
+      ],
+      "rules": [
+        "Crops grouped by Bulgarian label case-blind, sorted bg_BG; a lone crop is chosen automatically.",
+        "Per-parcel treated area entered in decares; a value within rounding tolerance of the whole parcel counts as the whole parcel (sent as the parcel's own exact area, owner 2026-10-25).",
+        "Auto-tick the parcel the phone stands in (#492, owner 2026-11-01): once per crop, only when nothing is chosen yet, and announced.",
+        "Preselected parcels (GPS-crossed #574, parcel history #608, machine day) are honoured.",
+        "Map is hidden from VoiceOver; the list is the primary control. Select-all; footer counts parcels without outline / without area.",
+        "Map height capped at accessibility text sizes."
+      ],
+      "iosFiles": [
+        "Agrent/Journal/Treatment/TreatmentPlace.swift",
+        "Agrent/Journal/Treatment/TreatmentPlaceStore.swift",
+        "Agrent/Journal/Treatment/TreatmentPlaceView.swift",
+        "Agrent/Journal/Treatment/TreatmentParcelMap.swift",
+        "Agrent/API/ParcelsByCropAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/TreatmentEntryTests.swift",
+        "Tests/HistoryEntryFlowTests.swift",
+        "Tests/SowingTests.swift",
+        "Tests/ParcelNicknameTests.swift",
+        "Tests/DeviceLocationTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "MapKit polygons",
+        "CoreLocation (DeviceLocation when-in-use)",
+        "MKPolygon point-in-polygon ray casting"
+      ],
+      "androidApproach": "Map composable from the app map platform; FusedLocationProvider (or LocationManager if no Play services) behind a DeviceLocation interface; point-in-polygon as pure Kotlin; contentDescription-hidden map (semantics { invisibleToUser() }) with the LazyColumn list as the accessible control.",
+      "size": "L",
+      "dependsOn": [
+        "Map/parcel geometry platform",
+        "DeviceLocation",
+        "ResponseCache",
+        "CommodityName"
+      ],
+      "roleOrFlagGating": "mayWrite."
+    },
+    {
+      "name": "New treatment flow: check step («Проверка»)",
+      "purpose": "Summarise what will be recorded, including computed product amount, before «Добави» (#362, owner 2026-10-20).",
+      "screens": [
+        "TreatmentCheckView"
+      ],
+      "endpoints": [],
+      "rules": [
+        "Amount = dose × area for per-дка/per-ха units; ml/g ≥ 1000 shown as l/kg.",
+        "Buttons «Добави», «Редактирай данните»; «Отказ» top right (#609).",
+        "finalNote «Проверете данните.»."
+      ],
+      "iosFiles": [
+        "Agrent/Journal/Treatment/TreatmentCheck.swift",
+        "Agrent/Journal/Treatment/TreatmentCheckView.swift"
+      ],
+      "iosTests": [
+        "Tests/TreatmentCheckTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI"
+      ],
+      "androidApproach": "Pure TreatmentCheck.lines(draft, place) Kotlin function with the same unit conversions; Compose screen renders lines.",
+      "size": "M",
+      "dependsOn": [
+        "New treatment flow: fields step",
+        "New treatment flow: place step"
+      ],
+      "roleOrFlagGating": "mayWrite."
+    },
+    {
+      "name": "Treatment / activity save (TreatmentAttempt) and saved screen",
+      "purpose": "Record the treatment or activity exactly once despite lost responses, partial server progress and no signal; queue it in the outbox when the network is the problem.",
+      "screens": [
+        "TreatmentSavedView «Записано» / «Запазено»"
+      ],
+      "endpoints": [
+        "POST /api/t/{slug}/journal/treatments (Idempotency-Key: <treatment handle>; body kind, occurredOn (ISO day), parcelIds, parcels[{parcelId,treatedAreaHa}], productName|fertilizerName, productItemId|fertilizerItemId (resume only), title, pppRegistrationNo, quarantinePeriodDays, targetNote, doseValue, doseUnitId, applicationTechnique slug, phenophase)",
+        "POST /api/t/{slug}/journal/activities (Idempotency-Key: handle; body kind, occurredOn, parcelIds, parcels[], harvestKg)",
+        "GET /api/t/{slug}/journal/treatments/{handle} (landing: nothing on 404 TREATMENT_NOT_FOUND / landed(count) / half)"
+      ],
+      "rules": [
+        "The server replays a reused Idempotency-Key with the ORIGINAL body whatever is sent (owner 2026-10-14, agri-saas #1765): a new key per changed draft+parcel set; same key for retries of the same entry.",
+        "Before sending a CHANGED entry, settle the previous unsettled key via GET landing: nothing -> send new; landed full -> saved with changeLost warning; landed partial/half -> resend the earlier one.",
+        "201 can report fewer parcels than sent (parcelCount/lines < sent) -> Shortfall «Сървърът е записал X от Y парцела. Натиснете «Добави» отново.»; the outbox retains such rows.",
+        "Queued (LiveTreatmentRecorder.keep) only when the failure is worth waiting for (URLError, Shortfall, 5xx, 408, 429, or 426) and no other unsettled key exists; requires an open farm slug and a signed-in user id; the row is verified on disk after enqueue.",
+        "mayHaveLeftSomething is false only for notSignedIn / noFarmOpen / clientTooOld.",
+        "Receipt decoded leniently (treatmentGroupId ?? key, parcelCount ?? lines).",
+        "Saved screen: waiting notes differ for no-signal vs update-required; «Изтегли PDF» only for БАБХ kinds and only when not waiting; accessibility focus moved to the headline.",
+        "Haptic `saved` on success or on queue; `refused` on failure."
+      ],
+      "iosFiles": [
+        "Agrent/Journal/Treatment/TreatmentRecorder.swift",
+        "Agrent/API/TreatmentAPI.swift",
+        "Agrent/API/ActivityAPI.swift",
+        "Agrent/Journal/Treatment/TreatmentSavedView.swift",
+        "Agrent/Core/IdempotentRetry.swift"
+      ],
+      "iosTests": [
+        "Tests/TreatmentSaveTests.swift",
+        "Tests/OutboxTreatmentTests.swift",
+        "Tests/OutboxTests.swift",
+        "Tests/ActivityEntryTests.swift",
+        "Tests/TreatmentEntryTests.swift",
+        "Tests/FixtureSeamTests.swift",
+        "Tests/HapticSiteTests.swift",
+        "Tests/IdempotentRetryTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UINotificationFeedbackGenerator (WriteFeedback)",
+        "AccessibilityFocusState"
+      ],
+      "androidApproach": "Port TreatmentAttempt as a pure state machine with injected send/landing/enqueue seams (JVM-testable). Persist the handle and draft fingerprint so process death mid-save can still settle. HapticFeedbackConstants.CONFIRM/REJECT (API 30+) with fallback.",
+      "size": "L",
+      "dependsOn": [
+        "Offline outbox core",
+        "New treatment flow steps",
+        "API client error taxonomy (426/429/409 codes)"
+      ],
+      "roleOrFlagGating": "mayWrite. Never fired from dev/CI/screenshot harness (fixture seam answers 501)."
+    },
+    {
+      "name": "Finish or abandon an unfinished treatment",
+      "purpose": "Resume a treatment the server recorded only partly («Довърши мероприятието», owner 2026-10-25) or, as admin, abandon it («Прекрати мероприятието», owner 2026-10-15, agri-saas #1860).",
+      "screens": [
+        "UnfinishedTreatmentSection on journal detail («Записани X от Y парцела.»)",
+        "Abandon confirmation"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/journal/treatments/{handle}/definition",
+        "POST /api/t/{slug}/journal/treatments (Idempotency-Key: same handle; Body(resuming:) with productItemId/fertilizerItemId)",
+        "DELETE /api/t/{slug}/journal/treatments/{handle} (404 counts as done)"
+      ],
+      "rules": [
+        "Finish offered when mayFinish and the row is not already resending in the outbox.",
+        "Abandon only for mayAdmin; others see «Само администратор…».",
+        "Abandon forgets the treatment's outbox row.",
+        "noDay definition -> explicit message rather than a guessed date."
+      ],
+      "iosFiles": [
+        "Agrent/Journal/Treatment/TreatmentFinish.swift",
+        "Agrent/Journal/Treatment/TreatmentAbandon.swift",
+        "Agrent/Journal/Treatment/UnfinishedTreatmentSection.swift"
+      ],
+      "iosTests": [
+        "Tests/TreatmentFinishTests.swift",
+        "Tests/OutboxTreatmentTests.swift",
+        "Tests/EmptyGroupTaskTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI confirmationDialog"
+      ],
+      "androidApproach": "Reuse the TreatmentAttempt send path with a resuming body; AlertDialog for abandon.",
+      "size": "M",
+      "dependsOn": [
+        "Treatment / activity save",
+        "Offline outbox core",
+        "Journal entry detail"
+      ],
+      "roleOrFlagGating": "Finish: mayWrite. Abandon: permissions.canAdmin (fails open when unknown)."
+    },
+    {
+      "name": "Treatment correction («Коригирай»)",
+      "purpose": "Correct a recorded application (date, product from catalogue, dose, pest, technique, quarantine, phenophase, parcels and areas) with an audit trail (owner 2026-10-24, #392).",
+      "screens": [
+        "TreatmentCorrectionFlow (form + check)",
+        "TreatmentCorrectionsSection trail on detail"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/journal/treatments/{handle}/definition",
+        "PUT /api/t/{slug}/journal/treatments/{handle}/definition (If-Match: <version>; 409 -> conflict)",
+        "GET /api/t/{slug}/journal/treatments/{handle}/corrections"
+      ],
+      "rules": [
+        "Body sends only changed fields, with explicit nulls for cleared ones.",
+        "Parcels only from the treatment's own blocks (TREATMENT_CORRECTION_NEW_BLOCK otherwise); cannot be emptied (WOULD_EMPTY); area may not exceed the parcel.",
+        "An untouched stored area is sent back to the digit (#449) so rounding never rewrites it.",
+        "Product only from the catalogue, by id.",
+        "409 -> staleText + «Зареди отново» (reload definition, nothing overwritten).",
+        "Offered when mayCorrect ?? true, mayWrite, and isApplication."
+      ],
+      "iosFiles": [
+        "Agrent/API/TreatmentCorrectionAPI.swift",
+        "Agrent/Journal/Treatment/TreatmentCorrection.swift",
+        "Agrent/Journal/Treatment/TreatmentCorrectionFlow.swift",
+        "Agrent/Journal/Treatment/TreatmentCorrectionForm.swift",
+        "Agrent/Journal/Treatment/TreatmentCorrectionCheckView.swift",
+        "Agrent/Journal/Treatment/TreatmentCorrectionsSection.swift",
+        "Agrent/Journal/Treatment/TreatmentBlocks.swift"
+      ],
+      "iosTests": [
+        "Tests/TreatmentCorrectionTests.swift",
+        "Tests/SowingTests.swift",
+        "Tests/ActivityRowTests.swift",
+        "Tests/ConflictCodeTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Form"
+      ],
+      "androidApproach": "Kotlin diff function producing a JsonObject with explicit JsonNull for cleared keys (do not rely on encodeDefaults/explicitNulls globals); If-Match header from the definition's version.",
+      "size": "L",
+      "dependsOn": [
+        "Journal entry detail",
+        "Catalogue reads",
+        "API client If-Match + conflict mapping"
+      ],
+      "roleOrFlagGating": "mayWrite + treatment.mayCorrect != false + application kinds."
+    },
+    {
+      "name": "Activity correction",
+      "purpose": "Correct a PRUNE/CULTIVATE/HARVEST activity: day, harvest kg, parcels from any farm block (owner 2026-10-26).",
+      "screens": [
+        "ActivityCorrectionFlow / ActivityCorrectionForm"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/journal/activities/{handle}/definition",
+        "PUT /api/t/{slug}/journal/activities/{handle}/definition (If-Match)",
+        "GET /api/t/{slug}/journal/activities/{handle}/corrections"
+      ],
+      "rules": [
+        "harvestLabel «Прибрано»; parcels may come from any block (unlike treatments).",
+        "Same changed-fields-only body and 409 handling as treatment correction."
+      ],
+      "iosFiles": [
+        "Agrent/API/ActivityCorrectionAPI.swift",
+        "Agrent/Journal/Treatment/ActivityCorrection.swift",
+        "Agrent/Journal/Treatment/ActivityCorrectionFlow.swift",
+        "Agrent/Journal/Treatment/ActivityCorrectionForm.swift"
+      ],
+      "iosTests": [
+        "Tests/ActivityCorrectionTests.swift",
+        "Tests/ActivityRowTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Form"
+      ],
+      "androidApproach": "Share the correction scaffolding with treatment correction; separate pure rules object.",
+      "size": "M",
+      "dependsOn": [
+        "Treatment correction"
+      ],
+      "roleOrFlagGating": "mayWrite + mayCorrect."
+    },
+    {
+      "name": "Offline outbox core (PendingOperations + OutboxStore + banner)",
+      "purpose": "Hold field work recorded without signal on the device and replay it safely: «Нов запис» treatments/activities and field-operation line marks (plus legacy field-operation creates).",
+      "screens": [
+        "OutboxBanner (global, over every tab): «N операции чакат изпращане.» / «N отбелязвания чакат вашето решение.» / «N операции не бяха приети от сървъра.»",
+        "«Изпрати» button",
+        "Conflict card in the task screen"
+      ],
+      "endpoints": [
+        "POST /api/t/{slug}/journal/treatments (replay, Idempotency-Key = row id = handle)",
+        "POST /api/t/{slug}/journal/activities (replay, same key)",
+        "PATCH /api/t/{slug}/field-operations/{taskId}/parcels/{lineId} (replay, If-Match = seenVersion; no Idempotency-Key)",
+        "POST /api/t/{slug}/locations/{id}/operations (legacy create kind; Idempotency-Key = row id; no UI enqueues it any more)"
+      ],
+      "rules": [
+        "One file per row in Application Support/PendingOperations with completeUntilFirstUserAuthentication protection; row id = idempotency key = filename.",
+        "Every row stamped with ownerUserID and tenantSlug at enqueue; replayed only under the same signed-in user (belongs() fails closed with no identity) and to the farm it was made on; claimUnowned adopts legacy rows.",
+        "Drain triggers: launch, return to foreground, «Изпрати», and the 429 pause alarm (Retry-After). No background task, no reachability monitor.",
+        "isWorthRetrying: URLError, Shortfall, 5xx, 408, 429. 429 -> RateLimitPause for the WHOLE queue, absorbed BEFORE the attempt counter bumps (no attempt spent).",
+        "426 -> isClientTooOld (process lifetime, not persisted, not cleared by reset); banner replaces «Изпрати» with the reason.",
+        "notSignedIn / noFarmOpen / session-state 401/403 codes (MFA_REQUIRED, TERMS_ACCEPTANCE_REQUIRED, ACCESS_KEY_REQUIRED, ACCOUNT_SUSPENDED, ACCOUNT_DELETION_PENDING, PAST_DUE_RESTRICTED) -> stop the pass and touch nothing.",
+        "Refusals are KEPT (isRefused) as the record, never deleted; only URLError stops the pass (#680); each item is re-read from disk before sending; updateIfPresent never resurrects a removed row; needsAnotherPass loops.",
+        "A DecodingError on a 2xx is not queued (the write probably landed).",
+        "Mark rows: a newer mark for the same line is written FIRST, then the older unsent one removed (supersedeMarks); 409 on replay -> parked Conflict with «Запази моята» (re-send with currentVersion; unavailable when the server gave none) / «Използвай сървъра» (discard).",
+        "Treatment rows: 201 with fewer parcels than sent -> retained as Shortfall; `stalled` when a pass makes no progress.",
+        "New persisted fields must be optional/defaulted, otherwise old rows fail to decode and silently vanish.",
+        "Sign-out (reset) keeps the disk queue for the owner; nothing is replayed under another user.",
+        "Banner is absent when empty; counts not prose; needsAPerson drawn as caveat (not error); conflict hint «На сървъра има по-нова промяна. Изберете в задачата коя да остане.»; reason announced only on the user-initiated «Изпрати» path."
+      ],
+      "iosFiles": [
+        "Agrent/Core/PendingOperations.swift",
+        "Agrent/Core/OutboxStore.swift",
+        "Agrent/Core/OutboxBanner.swift",
+        "Agrent/AgrentApp.swift",
+        "Agrent/API/OperationModels.swift"
+      ],
+      "iosTests": [
+        "Tests/OutboxTests.swift",
+        "Tests/OutboxTreatmentTests.swift",
+        "Tests/FieldOperationLinesTests.swift",
+        "Tests/RateLimitTests.swift",
+        "Tests/RetryAfterTests.swift",
+        "Tests/SignOutHygieneTests.swift",
+        "Tests/ActiveFarmTests.swift",
+        "Tests/CurrentUserRefreshTests.swift",
+        "Tests/AccessKeyTests.swift",
+        "Tests/PrivacyManifestTests.swift",
+        "Tests/SessionRefusedTests.swift",
+        "Tests/HapticSiteTests.swift"
+      ],
+      "iosPlatformApis": [
+        "FileManager + NSFileProtectionCompleteUntilFirstUserAuthentication",
+        "Swift actor isolation",
+        "scenePhase",
+        "Task.sleep alarm"
+      ],
+      "androidApproach": "Kotlin object/actor (single-threaded Mutex-guarded coroutine) over JSON files in noBackupFilesDir (excluded from auto-backup and device transfer) using the SAME row schema as iOS so golden fixtures can be shared; ProcessLifecycleOwner ON_START + app launch + banner button + a coroutine alarm for Retry-After; expose StateFlow<List<PendingOperation>> for banner, journal waiting section and task lines. Decoder: ignoreUnknownKeys, every new field defaulted.",
+      "size": "XL",
+      "dependsOn": [
+        "API client error taxonomy (URLError equivalent = IOException, 426/429/409/session codes)",
+        "Session identity (user id)",
+        "Open farm slug (FarmPath)",
+        "Sign-out reset"
+      ],
+      "roleOrFlagGating": "All roles that can create the queued writes (mayWrite for treatments; mayMark for line marks, incl. MECHANISATOR as assignee)."
+    },
+    {
+      "name": "Tasks list (Задачи)",
+      "purpose": "The farm's tasks with status chips, due dates, assignee; entry to create, bulk delete, swipe delete; push-permission invitation card.",
+      "screens": [
+        "TasksListView «Задачи» (a menu screen since owner 2026-12-03, #714 — never on the bottom bar)",
+        "PushInviteRow card at the top",
+        "Undo bar"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/tasks -> {rows, truncated} (cache-first, no query params)"
+      ],
+      "rules": [
+        "Replaced the old «Админ» tab (owner 2026-09-22); «Задачи» moved into the menu on 2026-12-03 (#714).",
+        "«Нова задача» ScreenAction only when mayWrite; «Още» menu -> bulk-delete select mode.",
+        "truncated -> RefusalNote «Списъкът е съкратен от сървъра…».",
+        "TaskRow: severity shown only for CRITICAL/HIGH; «Срок …»; overdue in red with «просрочена»; assignee; date «Завършена на» / «Отворена на».",
+        "WorkItemSummary decoded leniently: key nullable, severity nullable->unknown, mayDelete lenient, parcelIds lenient (#2476), completedAt optional; Assignee.displayName rejects `v1:`/`v2:` ciphertext envelopes.",
+        "Status labels: CLOSED «Завършена» (owner 2026-10-09, #236)."
+      ],
+      "iosFiles": [
+        "Agrent/Tasks/TasksListView.swift",
+        "Agrent/Tasks/TasksStore.swift",
+        "Agrent/API/WorkItemAPI.swift",
+        "Agrent/API/WorkItemModels.swift",
+        "Agrent/Tasks/PushInviteRow.swift"
+      ],
+      "iosTests": [
+        "Tests/WorkItemSummaryTests.swift",
+        "Tests/WorkItemModelsTests.swift",
+        "Tests/TaskRowDateTests.swift",
+        "Tests/DecoderToleranceTests.swift",
+        "Tests/PushPermissionTests.swift",
+        "Tests/HapticSiteTests.swift",
+        "Tests/FixtureSeamTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI List swipeActions",
+        "UNUserNotificationCenter (push invite)"
+      ],
+      "androidApproach": "LazyColumn with SwipeToDismissBox; multi-select mode via top app bar; POST_NOTIFICATIONS runtime permission (API 33+) behind the same invite card logic (ask only after «Включи»).",
+      "size": "M",
+      "dependsOn": [
+        "ResponseCache",
+        "CurrentUser permissions",
+        "Push permission/registration",
+        "Undo-removal coordinator"
+      ],
+      "roleOrFlagGating": "Readable by non-operator roles; MECHANISATOR gets the Mechanisator home instead. Create/delete gated by mayWrite and mayDelete."
+    },
+    {
+      "name": "Task detail",
+      "purpose": "One task: facts, description/resolution, field-operation lines or linked parcels map, machines, comments; edit and complete actions.",
+      "screens": [
+        "TaskDetailView",
+        "TaskLinkView (task by id from a notification, #368)"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/tasks/{id} (cache-first)",
+        "GET /api/t/{slug}/tasks/{id}/parcels (cache-first)",
+        "GET /api/t/{slug}/field-operations/{taskId} (for FIELD_OPERATION)"
+      ],
+      "rules": [
+        "Toolbar: «Редактирай задачата» (TaskEdit.mayEdit) and green tick «Завърши задачата» (TaskCloseRules.mayClose).",
+        "FIELD_OPERATION -> FieldOperationSection; otherwise TaskParcelsSection (appears only when there are parcels; a failure is shown with retry).",
+        "Facts: Вид, Важност, Операция, Срок, Завършена, Възложена на, Проверява, Създадена от, Създадена; SLA breach «Просрочен срок за реакция.».",
+        "Description/resolution are plain text; «Свързани» shows counts only: «Съдържанието им се вижда в уеб приложението.».",
+        "WorkItem detail decodes 33 keys leniently (comments per element); links/watchers not modelled.",
+        "Re-read when a line mark finished the job (task -> PENDING_REVIEW)."
+      ],
+      "iosFiles": [
+        "Agrent/Tasks/TaskDetailView.swift",
+        "Agrent/Tasks/TasksStore.swift",
+        "Agrent/Tasks/TaskLinkView.swift",
+        "Agrent/Tasks/TaskParcelsSection.swift",
+        "Agrent/Tasks/TaskParcelMap.swift",
+        "Agrent/Tasks/TaskParcelMapContent.swift"
+      ],
+      "iosTests": [
+        "Tests/TaskParcelsTests.swift",
+        "Tests/TaskParcelMapTests.swift",
+        "Tests/WorkItemModelsTests.swift",
+        "Tests/PushLinkTests.swift",
+        "Tests/AppRouterTests.swift",
+        "Tests/TransitionTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Map/MapPolygon (non-interactive, inside ScrollView)",
+        "CoreLocation dot («Намирате се в …»)"
+      ],
+      "androidApproach": "Compose screen with sections; non-interactive map (gestures disabled) so it never steals the scroll; deep link route tasks/{id} that loads cache-first then shows the detail.",
+      "size": "L",
+      "dependsOn": [
+        "Tasks list",
+        "Field operation line marks",
+        "Task machines section",
+        "Task comments",
+        "Map platform"
+      ],
+      "roleOrFlagGating": "All roles that can read tasks; MECHANISATOR reaches it via /farm-tasks and /tasks (allowlisted)."
+    },
+    {
+      "name": "Task completion («Завърши задачата»)",
+      "purpose": "Close a task with three questions — completed yes/no, weeds seen, comment — and file weed observations per parcel (#226, owner 2026-10-08).",
+      "screens": [
+        "CloseTaskSheet «Завършване»"
+      ],
+      "endpoints": [
+        "POST /api/t/{slug}/tasks/{id}/status {status:\"CLOSED\", resolution} (Idempotency-Key per resolution text; no If-Match; response discarded then re-read)",
+        "POST /api/t/{slug}/tasks/{id}/weed-observations {parcelId, observedAt, weeds, notes} (Idempotency-Key per parcel; PARCEL_NOT_ON_TASK, WEEDS_REQUIRED)"
+      ],
+      "rules": [
+        "Completed Да/Не is required; weeds from WeedCatalogue (13 binomials grouped «Житен плевел» / «Широколистен плевел»), «Няма плевели», «Друг плевел» free text split on comma/semicolon/newline; comment optional.",
+        "Resolution lines «Изпълнена успешно: да/не.», «Плевели: …», «Коментар: …»; max 5000 UTF-16 units.",
+        "mayClose = allowedNext contains CLOSED && FieldOperationRules.mayMark (general write or the assignee).",
+        "observationNote «Задача KEY: title».",
+        "CloseOutcome: closed / closedWithoutWeeds (status landed, an observation failed) / refused; the sheet stays up on refusal.",
+        "IdempotentRetry re-sends with the SAME key on transient failure.",
+        "Status transitions from WorkItemStatus.allowedNext; RESOLVED never offered as a destination (owner 2026-09-22); PENDING_REVIEW never sendable."
+      ],
+      "iosFiles": [
+        "Agrent/Tasks/TaskClose.swift",
+        "Agrent/Tasks/CloseTaskSheet.swift",
+        "Agrent/Tasks/TasksStore.swift",
+        "Agrent/API/WorkItemAPI.swift",
+        "Agrent/API/WorkItemModels.swift"
+      ],
+      "iosTests": [
+        "Tests/TaskCloseTests.swift",
+        "Tests/TransitionTests.swift",
+        "Tests/IdempotentRetryTests.swift",
+        "Tests/ParcelHistoryTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI sheet"
+      ],
+      "androidApproach": "ModalBottomSheet; pure TaskClose.resolution() and WeedCatalogue in Kotlin; the key derived per resolution text and held in the ViewModel's SavedStateHandle so a retry after process death reuses it.",
+      "size": "M",
+      "dependsOn": [
+        "Task detail",
+        "IdempotentRetry port"
+      ],
+      "roleOrFlagGating": "mayWrite or task assignee (MECHANISATOR on own task)."
+    },
+    {
+      "name": "New task («Нова задача», two steps)",
+      "purpose": "Create a task (title, description, due day, assignee) then attach parcels chosen by block (#372 owner 2026-10-20; two steps #388 owner 2026-10-21).",
+      "screens": [
+        "NewTaskView (step one)",
+        "NewTaskParcelsView «Парцели» (step two: block picker, map + list)"
+      ],
+      "endpoints": [
+        "POST /api/t/{slug}/tasks {title, type:\"TASK\", severity:\"MEDIUM\", description?, dueAt?, assigneeUserId?} (NO Idempotency-Key; never auto-retried)",
+        "POST /api/t/{slug}/tasks/{id}/links {entityType:\"PARCEL\", entityId, relation:\"RELATES_TO\"} one per parcel (409 = already linked = done; no key)",
+        "GET /api/t/{slug}/users/assignable",
+        "GET /api/t/{slug}/locations",
+        "GET /api/t/{slug}/locations/{id}/parcels"
+      ],
+      "rules": [
+        "Task create is not idempotent: on an ambiguous failure show the unsure note rather than retrying; a created task is never re-created — only its missing links are retried («Опитай пак» / «Готово, без тях»).",
+        "Parcels optional; chosen by BLOCK (owner 2026-10-21) so non-crop work finds its fields; choices persist across blocks; footer counts selections out of view.",
+        "Preset parcel when opened from a parcel's «Задачи» (owner 2026-11-06).",
+        "Title ≤ 500, description ≤ 10000; due day sent as BgDate.dueInstant.",
+        "Assignee picker «Без изпълнител» plus assignable users (me first, named «(Вие)»); footer «Изпълнителят я вижда в «Задачи» и получава известие.».",
+        "Opens the created task via the router afterwards."
+      ],
+      "iosFiles": [
+        "Agrent/Tasks/NewTaskView.swift",
+        "Agrent/API/NewTaskAPI.swift",
+        "Agrent/Tasks/TaskFormFields.swift",
+        "Agrent/Tasks/NewTaskParcelsView.swift",
+        "Agrent/Tasks/TaskBlocksStore.swift",
+        "Agrent/API/TaskLinksAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/NewTaskTests.swift",
+        "Tests/TaskParcelsStepTests.swift",
+        "Tests/AssignableUsersTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "MapKit",
+        "SwiftUI Form"
+      ],
+      "androidApproach": "Two-destination nav flow; NewTaskSave state machine (pending/partial) ported as pure Kotlin; no retry interceptor may touch POST /tasks (explicitly exclude in OkHttp retry policy).",
+      "size": "L",
+      "dependsOn": [
+        "Assignable users",
+        "Map platform",
+        "Locations reads (cache-first, OfflinePrefetch)",
+        "Task detail"
+      ],
+      "roleOrFlagGating": "mayWrite."
+    },
+    {
+      "name": "Edit task («Редактирай задачата»)",
+      "purpose": "Change title, description, due day and assignee (#382, owner 2026-10-21).",
+      "screens": [
+        "EditTaskView (the new-task form opened on the task)"
+      ],
+      "endpoints": [
+        "PATCH /api/t/{slug}/tasks/{id} (partial; explicit null clears description/dueAt; no If-Match, no key)",
+        "POST /api/t/{slug}/tasks/{id}/assign {assigneeUserId: string|null} (key always encoded; no Idempotency-Key)"
+      ],
+      "rules": [
+        "Offered only to the task's creator or a farm admin (owner rule) even though the server lets any writer edit.",
+        "Each part sent only when it changed (an untouched assignee is not a second «you were assigned»); compared trimmed; due compared as a day so an untouched time is not rewritten to midnight.",
+        "After a refused assignee, the landed fields become the baseline so «Запази» resends only the assignee.",
+        "A description that is a ciphertext envelope opens empty.",
+        "Picker keeps the current assignee even if absent from the assignable list.",
+        "«Запази» disabled with «Няма промени.» when nothing changed. Last write wins, as on the web."
+      ],
+      "iosFiles": [
+        "Agrent/Tasks/EditTaskView.swift",
+        "Agrent/API/TaskEditAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/TaskEditTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Form"
+      ],
+      "androidApproach": "Kotlin Patch encoder with tri-state fields (Unchanged/Cleared/Set) serialised by hand so absent vs null is explicit.",
+      "size": "M",
+      "dependsOn": [
+        "New task",
+        "Assignable users"
+      ],
+      "roleOrFlagGating": "mayWrite && (createdByUserId == me || mayAdmin)."
+    },
+    {
+      "name": "Task comments («Коментари»)",
+      "purpose": "Read a task's comments oldest first and add one (#225, owner 2026-10-08 for the mechanisator).",
+      "screens": [
+        "TaskCommentsSection at the foot of TaskDetailView"
+      ],
+      "endpoints": [
+        "POST /api/t/{slug}/tasks/{id}/comments {body} (Idempotency-Key reused per text, honoured by server #1441)"
+      ],
+      "rules": [
+        "Comments arrive with the task (WorkItem.comments), so they show offline from the cached task.",
+        "Plain text; trimmed; max 10000 UTF-16 units («Коментарът е твърде дълъг. Съкратете го.»).",
+        "Composer hidden for READER and before /me answers.",
+        "Refusal shown above the composer and the draft kept.",
+        "Send button «Изпрати коментара», 44pt target; row a11y label from values."
+      ],
+      "iosFiles": [
+        "Agrent/Tasks/TaskCommentsSection.swift",
+        "Agrent/Tasks/TasksStore.swift"
+      ],
+      "iosTests": [
+        "Tests/TaskCommentsTests.swift",
+        "Tests/IdempotentRetryTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI TextField (vertical axis)"
+      ],
+      "androidApproach": "OutlinedTextField + IconButton (48dp); key held per text in ViewModel; length checked with String.length (UTF-16 units, matching JavaScript).",
+      "size": "S",
+      "dependsOn": [
+        "Task detail",
+        "IdempotentRetry port"
+      ],
+      "roleOrFlagGating": "Every role except READER (MECHANISATOR may comment)."
+    },
+    {
+      "name": "Task removal (single, swipe with undo)",
+      "purpose": "Swipe «Изтрий», confirm, five seconds of «Отмени», then DELETE (#454, owner 2026-10-26).",
+      "screens": [
+        "Swipe action on TaskRow",
+        "Alert «Сигурни ли сте, че искате да изтриете задачата?»",
+        "Undo bar «Изтрита: <title>»"
+      ],
+      "endpoints": [
+        "DELETE /api/t/{slug}/tasks/{id} (404 TASK_NOT_FOUND = already gone)"
+      ],
+      "rules": [
+        "Same mechanics as journal removal: hidden at once, sent after the window, strong reference in the timer (#672), second delete sends the first.",
+        "Offered when mayWrite && mayDelete != false (stale row offers it; route refusal read out).",
+        "Copy must not promise permanence (server soft-deletes; see trap)."
+      ],
+      "iosFiles": [
+        "Agrent/Tasks/TaskRemoval.swift",
+        "Agrent/Tasks/TaskRemovalControls.swift"
+      ],
+      "iosTests": [
+        "Tests/TaskRemovalTests.swift",
+        "Tests/ParcelTasksTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UIAccessibility running checks"
+      ],
+      "androidApproach": "Shared application-scoped undo-removal coordinator.",
+      "size": "S",
+      "dependsOn": [
+        "Undo-removal coordinator",
+        "Tasks list"
+      ],
+      "roleOrFlagGating": "mayWrite && mayDelete != false."
+    },
+    {
+      "name": "Task bulk removal",
+      "purpose": "Tick several tasks and delete them in one call (#625, owner 2026-11-15).",
+      "screens": [
+        "Select mode on TasksListView («Избери всички» / «Махни избора» / «Отказ»)",
+        "Confirm «Да се изтрият ли N задачи?»",
+        "Undo bar «Изтрити: N задачи.»"
+      ],
+      "endpoints": [
+        "POST /api/t/{slug}/tasks/bulk/delete {taskIds: [..1..100]} -> {deleted} (no key; 403 TASK_DELETE_NOT_PERMITTED, 409 TASK_BELONGS_TO_TREATMENT with details.refusedTaskIds)"
+      ],
+      "rules": [
+        "ALL OR NOTHING (owner ruling, agri-saas #2187).",
+        "Tickable only where mayDelete == true (stricter than swipe).",
+        "Max 100 selected; select-all takes the first 100 on screen; second tap clears.",
+        "On refusal: every task returns, still ticked, minus the refused ids; message + «Махнахме ги от избора. Натиснете «Изтрий» отново за останалите.».",
+        "Undo restores the ticks."
+      ],
+      "iosFiles": [
+        "Agrent/Tasks/TaskBulkRemoval.swift",
+        "Agrent/Tasks/TaskBulkRemovalControls.swift"
+      ],
+      "iosTests": [
+        "Tests/TaskBulkRemovalTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI selection"
+      ],
+      "androidApproach": "Selection state in ViewModel; parse error.details.refusedTaskIds as a JSON array (iOS flattens it into a newline-joined param).",
+      "size": "M",
+      "dependsOn": [
+        "Tasks list",
+        "Undo-removal coordinator",
+        "Error envelope details parsing"
+      ],
+      "roleOrFlagGating": "mayWrite && row.mayDelete == true."
+    },
+    {
+      "name": "Field operation line marks («Земеделска операция»)",
+      "purpose": "Mark each prescription line of a FIELD_OPERATION task «Готово» / «Пропусни» / «Отвори отново», offline-capable, guarded by optimistic locking (#138).",
+      "screens": [
+        "FieldOperationSection inside TaskDetailView (progress «X / Y парцела завършени», map, line cards, conflict card)"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/field-operations/{taskId} (cache-first; task, lines, location, parcels with geometry)",
+        "PATCH /api/t/{slug}/field-operations/{taskId}/parcels/{lineId} {status} (If-Match: <line.version> ALWAYS; no Idempotency-Key; 200 {version, resolved, alreadyApplied}; 409 STALE_DATA details currentVersion/currentStatus/expectedVersion; 403 OPERATION_NOT_ASSIGNED_TO_YOU)"
+      ],
+      "rules": [
+        "OperationLine.version is REQUIRED (agri-saas #1381); an absent If-Match would be a silent last-write-wins, so it is never omitted.",
+        "Outcomes: landed -> apply status+version locally, supersede unsent marks, re-read; 409 -> «Редът е променен от друг потребител…», re-read, nothing overwritten; no signal/5xx/408/429 -> queue with seenVersion («…Запазено е на телефона и ще се изпрати автоматично.»); 403/400/404 -> refused, not queued; 426 -> said, nothing queued, unsent marks NOT superseded.",
+        "Choosing the line's own server status while a mark waits cancels the queued mark locally («…отменено. Нищо не беше изпратено.») instead of sending PENDING->PENDING.",
+        "One mark in flight at a time; reads are numbered and only a newer FRESH answer may replace what is shown; loadAfterWrite disowns in-flight reads (race on slow links).",
+        "Shown status = newest queued mark's status, with «Още не е на сървъра».",
+        "Replay conflict card: «Тази задача се промени, докато бяхте офлайн», «Запази моята» (only when currentVersion known), «Използвай сървъра».",
+        "mayMark = mayWrite || assignee == me; nobody known -> false («Изчакване на потребителския профил…»); not permitted -> «Парцелите се отбелязват от изпълнителя на задачата или от потребител с права за редакция.».",
+        "DONE is a regulated write: deducts stock and files an INPUT_APPLICATION ДНЕВНИК entry; the last line moves the task to PENDING_REVIEW and queues a farm-record PDF. Never sent from dev/CI/screenshot harness.",
+        "Haptics: success on «Готово» landed or kept; warning on refusal/conflict/426; nothing for automatic drains.",
+        "Product, dose and unit are optional on a line (soil cultivation has none; owner 2026-11-01).",
+        "Voice Control names: «Готово», «Пропусни»/Skip, «Отвори отново»/Reopen."
+      ],
+      "iosFiles": [
+        "Agrent/Tasks/FieldOperationStore.swift",
+        "Agrent/Tasks/FieldOperationSection.swift",
+        "Agrent/API/FieldOperationAPI.swift",
+        "Agrent/API/FieldOperationModels.swift",
+        "Agrent/Core/OutboxStore.swift",
+        "Agrent/Core/PendingOperations.swift",
+        "Agrent/Tasks/TaskParcelMapContent.swift"
+      ],
+      "iosTests": [
+        "Tests/FieldOperationLinesTests.swift",
+        "Tests/FieldOperationTests.swift",
+        "Tests/ConflictCodeTests.swift",
+        "Tests/TaskParcelMapTests.swift",
+        "Tests/OutboxTests.swift",
+        "Tests/HapticSiteTests.swift",
+        "Tests/FixtureSeamTests.swift",
+        "Tests/RouteContractTests.swift",
+        "Tests/WireDecimalTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UINotificationFeedbackGenerator",
+        "AccessibilityNotification.Announcement",
+        "MapKit"
+      ],
+      "androidApproach": "Port FieldOperationRules as pure Kotlin (rows, actions, progress, failure classification, reloadNeeded) and FieldOperationStore with injected fetch/send/encode/outbox seams; request body bytes built once and stored verbatim in the outbox row; OkHttp must not auto-retry the PATCH.",
+      "size": "XL",
+      "dependsOn": [
+        "Offline outbox core",
+        "Task detail",
+        "API client If-Match + 409 details",
+        "CurrentUser"
+      ],
+      "roleOrFlagGating": "mayWrite or the job's assignee (MECHANISATOR on own job)."
+    },
+    {
+      "name": "Assignable users picker",
+      "purpose": "List of active farm members a task can be given to (#371, #372).",
+      "screens": [
+        "Assignee picker in New/Edit task"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/users/assignable -> [{id,name,email,image}] (undocumented route; lossy per row)"
+      ],
+      "rules": [
+        "NEVER cached on disk (rows carry colleagues' emails): network each time a form opens, held in memory.",
+        "Me first, labelled «<name> (Вие)»; me added even if the list failed.",
+        "displayName falls back name -> email -> «Член без име».",
+        "MECHANISATOR is refused this route; the forms are not offered to that role."
+      ],
+      "iosFiles": [
+        "Agrent/API/AssignableUsersAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/AssignableUsersTests.swift",
+        "Tests/TaskEditTests.swift"
+      ],
+      "iosPlatformApis": [
+        "none beyond URLSession"
+      ],
+      "androidApproach": "In-memory only repository; make sure the HTTP layer has no disk cache (OkHttp Cache disabled app-wide, matching NoURLCache).",
+      "size": "S",
+      "dependsOn": [
+        "API client (no disk cache)"
+      ],
+      "roleOrFlagGating": "Readable by every role except MECHANISATOR."
+    },
+    {
+      "name": "Machines fleet («Машини»)",
+      "purpose": "Live map and list of the farm's tracked machines and the tracker register (#574, owner 2026-11-09; contract agri-saas #2948).",
+      "screens": [
+        "MachinesView (opened from the menu, its own stack)",
+        "Tracker register section «Тракери»",
+        "Remove tracker confirmation «Премахване на тракера?»"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/machines -> {machines:[...]}",
+        "GET /api/t/{slug}/machines/trackers -> {ingest:{host,port,protocol}|null, trackers:[...]} (404 = no register yet)",
+        "DELETE /api/t/{slug}/machines/trackers/{id}"
+      ],
+      "rules": [
+        "Positions are never cached on disk (a driver's location is treated like messages).",
+        "Polled every 60 s while the screen is open (no streaming in v1).",
+        "«Нов тракер» shown only once the register read succeeds (starts false; 404 hides it — owner screenshot 2026-11-16).",
+        "Machine state words from server `moving`: «Движи се», «Спряна, с включен двигател», «Спряна»; time of last fix via BgDate.",
+        "Position source labels: «GPS тракер», «Демо данни», John Deere (JDLink), Case IH / New Holland (AFS Connect), CLAAS (CLAAS connect), Fendt / Massey Ferguson (AGCO Connect); a simulator banner when any machine is simulated.",
+        "Coordinates arrive as decimal strings (Decimal(10,7)) or numbers; read-only.",
+        "Lossy list: one bad row costs that row.",
+        "Removal copy: «… спира да се проследява. Маршрутите ѝ остават до 30 дни.»."
+      ],
+      "iosFiles": [
+        "Agrent/Machines/MachinesView.swift",
+        "Agrent/Machines/MachinesStore.swift",
+        "Agrent/Machines/MachinesAPI.swift",
+        "Agrent/Machines/MachineWords.swift"
+      ],
+      "iosTests": [
+        "Tests/MachinesTests.swift",
+        "Tests/FixtureSeamTests.swift",
+        "Tests/RouteContractTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Map with Annotation",
+        "Task.sleep polling"
+      ],
+      "androidApproach": "repeatOnLifecycle(STARTED) polling loop in the screen's ViewModel; never persist positions; map markers coloured by moving state.",
+      "size": "L",
+      "dependsOn": [
+        "Map platform",
+        "App menu navigation"
+      ],
+      "roleOrFlagGating": "OWNER and ADMIN only (menu entry)."
+    },
+    {
+      "name": "Machine day (route and worked parcels)",
+      "purpose": "One machine's route for a chosen day (≤30 days retained) and the parcels it worked; start «Нов запис» from them.",
+      "screens": [
+        "MachineDayView (DatePicker «Ден», «Маршрут» map with «Начало»/«Край», «Обработени парцели»)"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/machines/{assetId}/track?date=YYYY-MM-DD -> {date, points, truncated, retained}",
+        "GET /api/t/{slug}/machines/{assetId}/worked?date=YYYY-MM-DD -> {date, parcels[{..., confidence 0..1}], derivedAt}"
+      ],
+      "rules": [
+        "Days are the farm's (Europe/Sofia calendar, agri-saas #3013), not the phone's.",
+        "retained:false past 30 days means the route is no longer kept, not «did not move»; truncated route is said.",
+        "Points sorted chronologically, stable for equal/missing times.",
+        "Worked parcels derived nightly: today's show tomorrow; derivedAt null = not yet run.",
+        "Weak matches labelled «вероятно» and NOT preselected; «Нов запис от тези парцели» opens TreatmentEntryFlow prefilled with the day and the confident parcels — never files anything by itself (owner 2026-11-09).",
+        "Footer «Изчислени от маршрута. Не се записват в дневника сами…»."
+      ],
+      "iosFiles": [
+        "Agrent/Machines/MachineDayView.swift",
+        "Agrent/Machines/MachinesStore.swift",
+        "Agrent/Machines/MachineWords.swift"
+      ],
+      "iosTests": [
+        "Tests/MachinesTests.swift"
+      ],
+      "iosPlatformApis": [
+        "MapKit polyline + annotations",
+        "DatePicker with injected calendar/timeZone"
+      ],
+      "androidApproach": "DatePicker constrained to past dates computed in ZoneId Europe/Sofia; polyline on the map platform; launches the treatment flow with prefill/preselect arguments.",
+      "size": "M",
+      "dependsOn": [
+        "Machines fleet",
+        "New treatment flow"
+      ],
+      "roleOrFlagGating": "OWNER and ADMIN."
+    },
+    {
+      "name": "Add tracker («Нов тракер»)",
+      "purpose": "Register a GPS tracker (Teltonika FMB920/FMC130) on a machine, creating the machine if needed, with the mandatory drivers-informed confirmation.",
+      "screens": [
+        "AddTrackerSheet (Машина / Тракер / Шофьори / Настройка на тракера)"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/assets (bare array or {assets})",
+        "POST /api/t/{slug}/assets {name,type,manufacturer?,model?} (Idempotency-Key: fresh UUID per call) -> {id}",
+        "POST /api/t/{slug}/machines/trackers {assetId, imei, label?, driversInformed:true} (Idempotency-Key: fresh UUID per call)"
+      ],
+      "rules": [
+        "IMEI: digits only after stripping spaces/dashes, 15 digits with Luhn check («Проверете IMEI: трябва да е 15 цифри.»).",
+        "driversInformed must be true; server stamps who and when.",
+        "Machine kinds offered: Трактор, Комбайн, Прикачен инвентар, Автомобил (IRRIGATION named but not offered).",
+        "Device setup text from server ingest: «…сървър host, порт port, протокол TCP (Codec 8).»; when null: «Сървърът за GPS тракери още не е настроен…».",
+        "«Запази» disabled with an a11y hint until ready."
+      ],
+      "iosFiles": [
+        "Agrent/Machines/AddTrackerSheet.swift",
+        "Agrent/Machines/MachinesAPI.swift"
+      ],
+      "iosTests": [
+        "Tests/MachinesTests.swift"
+      ],
+      "iosPlatformApis": [
+        "SwiftUI Form/Toggle"
+      ],
+      "androidApproach": "Pure Imei.isValid Luhn in Kotlin; keyboardType Number; hold the asset-create key in the ViewModel so a user retry after a lost response reuses it (improvement over iOS, see trap).",
+      "size": "M",
+      "dependsOn": [
+        "Machines fleet"
+      ],
+      "roleOrFlagGating": "OWNER and ADMIN."
+    },
+    {
+      "name": "Task machines section",
+      "purpose": "The machines a task uses and where the task's machine was last heard from; admins add/remove machines on the task.",
+      "screens": [
+        "TaskMachinesSection in TaskDetailView (map annotation «Машината», «Добави машина», «Махни»)"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/farm-tasks/{taskId}/assets",
+        "GET /api/t/{slug}/farm-tasks/{taskId}/machine -> {assetId,type,name,lastPosition,locatableCount} (404 = not yours/no machine)",
+        "POST /api/t/{slug}/farm-tasks/{taskId}/assets {assetId} (Idempotency-Key: fresh UUID)",
+        "DELETE /api/t/{slug}/farm-tasks/{taskId}/assets/{assetId}"
+      ],
+      "rules": [
+        "Reads are under farm-tasks, the prefix a MECHANISATOR reaches; a MECHANISATOR sees only the machine on their own current task (owner 2026-11-09).",
+        "Server picks the shown machine (self-propelled first, earliest tracker, id) and reports locatableCount so one of several is not shown as the only one.",
+        "«без източник на местоположение» only when the server said positionSource explicitly null.",
+        "Removal confirmation «Да се махне ли машината от задачата?»."
+      ],
+      "iosFiles": [
+        "Agrent/Machines/TaskMachinesSection.swift",
+        "Agrent/Machines/MachinesAPI.swift",
+        "Agrent/Machines/MachineWords.swift"
+      ],
+      "iosTests": [
+        "Tests/MachinesTests.swift"
+      ],
+      "iosPlatformApis": [
+        "MapKit Annotation"
+      ],
+      "androidApproach": "Section composable with its own small store; map with single marker; dropdown menu for add.",
+      "size": "M",
+      "dependsOn": [
+        "Task detail",
+        "Machines fleet (asset list)"
+      ],
+      "roleOrFlagGating": "Read: anyone on the task (incl. MECHANISATOR). Manage: canAdmin (OWNER/ADMIN)."
+    },
+    {
+      "name": "Machine deep link from alert push",
+      "purpose": "Open a machine's day from a «left the farm's area» alert (#574).",
+      "screens": [
+        "MachineLinkView («Машината не е намерена» / «Може тракерът ѝ вече да е премахнат.»)"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/machines"
+      ],
+      "rules": [
+        "Alerts go to OWNER/ADMIN only; anyone else or a removed machine gets words, not an error.",
+        "Web link shape /t/{slug}/machines/{assetId}."
+      ],
+      "iosFiles": [
+        "Agrent/Machines/MachineLinkView.swift"
+      ],
+      "iosTests": [
+        "Tests/PushLinkTests.swift",
+        "Tests/MachinesTests.swift"
+      ],
+      "iosPlatformApis": [
+        "UNNotification routing"
+      ],
+      "androidApproach": "FCM data payload -> nav deep link machines/{assetId}.",
+      "size": "S",
+      "dependsOn": [
+        "Machines fleet",
+        "Push routing"
+      ],
+      "roleOrFlagGating": "OWNER and ADMIN."
+    },
+    {
+      "name": "Mechanisator home («Моите задачи»)",
+      "purpose": "A MECHANISATOR's whole app: the whole farm map with a task-count badge on each parcel, their own current tasks, every parcel as a list, and the GPS-tracking notice (#465, owner 2026-10-29).",
+      "screens": [
+        "MechanisatorHomeView (map 42% height + list)",
+        "ParcelChooser sheet for overlapping parcels",
+        "Parcel history screen (Locations area) opened from a parcel"
+      ],
+      "endpoints": [
+        "GET /api/t/{slug}/farm-tasks (NO query: default scope is the caller; bare array; capped at 200; cache-first)",
+        "GET /api/t/{slug}/locations (cache-first)",
+        "GET /api/t/{slug}/locations/{id}/parcels (per block, parallel, cache-first)",
+        "GET /api/t/{slug}/tasks/{id}/parcels (only for rows without parcelIds)",
+        "GET /api/t/{slug}/farm-tasks/tracked-machines -> {machines, visibleTo}"
+      ],
+      "rules": [
+        "Replaces the tab bar for this role; the menu keeps Риск and Профил/Изход (MainTabView decides).",
+        "The person's id never goes in a URL (CFNetwork device log); the route's default scope is «mine».",
+        "Badges come from each row's parcelIds (agri-saas #2476) else per-task parcel reads; a task naming a parcel twice counts once; closed tasks stop counting.",
+        "Parcels list: with tasks first (most first), then by name (localizedStandardCompare) — the accessible way in, since the map is a picture to VoiceOver («Карта на стопанството»).",
+        "Badge is NOT interactive: taps fall through to the parcel.",
+        "A block whose parcels fail leaves the rest on the map and says so; map built once every block has answered.",
+        "«Нямате възложени задачи.»; «GPS проследяване» notice from the server's own list (drivers told; phones not tracked).",
+        "Phone dot + «Моето местоположение» button + «Намирате се в …» label (#492)."
+      ],
+      "iosFiles": [
+        "Agrent/Mechanisator/MechanisatorHomeView.swift",
+        "Agrent/Mechanisator/MyTasksStore.swift",
+        "Agrent/Mechanisator/FarmParcelsStore.swift",
+        "Agrent/Mechanisator/TaskParcelCounts.swift",
+        "Agrent/Mechanisator/ParcelTaskBadge.swift",
+        "Agrent/API/FarmTasksAPI.swift",
+        "Agrent/API/CurrentUser.swift",
+        "Agrent/Tabs/AppSurface.swift"
+      ],
+      "iosTests": [
+        "Tests/MechanisatorHomeTests.swift",
+        "Tests/BottomTabsTests.swift",
+        "Tests/FixtureSeamTests.swift",
+        "Tests/RouteContractTests.swift",
+        "Tests/OfflinePrefetchTests.swift"
+      ],
+      "iosPlatformApis": [
+        "MKMapView (SatelliteParcelMap) with custom badge annotations",
+        "CoreLocation"
+      ],
+      "androidApproach": "Single-screen scaffold chosen at the nav root when CurrentUser.isOperator; map with polygon overlays and badge markers (non-clickable); LazyColumn list; pull-to-refresh reloads tasks and parcels.",
+      "size": "L",
+      "dependsOn": [
+        "Map platform (satellite parcels)",
+        "Locations reads + OfflinePrefetch",
+        "Task detail",
+        "Field operation line marks",
+        "Parcel history (Locations area)"
+      ],
+      "roleOrFlagGating": "MECHANISATOR only (CurrentUser.isOperator: role == MECHANISATOR)."
+    }
+  ],
+  "crossCutting": [
+    "Every request goes through the ClientHeader stamp (X-Agrent-Client: android/<major>.<minor> analogue to ios/<major>.<minor>, and x-agrent-client-version: <contract>); 426 is a whole-build state, not an item error.",
+    "Lenient decoding everywhere in this area: unknown enum values map to an `unknown` case with a Bulgarian fallback label; nullable fields never fail a list; arrays decoded element-by-element (Lossy) for comments, parcels, machines, assets, assignable users.",
+    "Idempotency-Key is sent ONLY to routes that honour it (journal treatments/activities, field-operation create, task comments, task status, weed observations, assets/trackers/task-assets with fresh keys) and NEVER to routes that ignore it (POST /tasks, task links, assign, bulk delete, line-mark PATCH), because a key there reads as protection that is not there. The key is minted once per logical write and reused across retries (IdempotentRetry).",
+    "Optimistic locking via If-Match on line marks (line.version) and on treatment/activity definition PUTs; 409 carries currentVersion in error.details.",
+    "Cache-first reads (CachedResource.loadShowingCacheFirst) with .stale(since) freshness for journal first page, tasks, task detail, task parcels, field operation, parcels-by-crop, items, rate units, locations/parcels, farm-tasks queue; never cached: filtered/paged journal pages, assignable users, machine positions/routes, tracker register.",
+    "Outward-facing writes ship unfired: treatments, activities, line marks (stock deduction + ДНЕВНИК entry), task create/close/comments/deletes, trackers — the UI-test fixture seam answers writes 501; nothing in dev/CI/screenshot runs sends one.",
+    "Undo-window deletes (journal rows, tasks single and bulk): row hidden immediately, request sent after 5 s (20 s under VoiceOver/Switch Control), the pending send must outlive the screen (#672), a second delete flushes the first, 404 counts as done.",
+    "Bulgarian copy verbatim from the web catalogue where it exists; errors through UserMessage (Cyrillic, full stop); Plural.bg for counts; BgDate for every date (rowDay, dayMonth, isoDay, dueInstant, messageTime); Europe/Sofia for farm days and campaigns; MetaSeparator for ·; CommodityName for crops.",
+    "Accessibility: row labels assembled from values via A11y.sentence (never the rendered separator); maps are pictures to screen readers with a list as the real control; Voice Control input labels Bulgarian-first via A11y.Spoken/spokenNames; announcements for undo windows, notices and outbox reasons (user-initiated only); 44pt/48dp targets; disabled primary buttons carry a hint naming the first problem.",
+    "Haptics vocabulary is two words: saved (success) and refused (warning), only for the user's own taps, never for automatic reloads/drains (HapticSiteTests).",
+    "Permissions are advisory and fail open: mayWrite = permissions.canWrite ?? true, mayAdmin = permissions.canAdmin ?? true; the server's refusal is always read out. Identity-dependent writes (outbox rows, marks) fail closed when the user is unknown.",
+    "Role MECHANISATOR is confined by the server's operator API allowlist (farm-tasks|field-operations|tasks|locations|agro): no journal, no assignable users, no dashboard/reports; its app is the Mechanisator home.",
+    "Sign-out resets per-user stores via SessionReset; the outbox disk queue survives sign-out but is owner-attributed; JournalChanges is a stateless revision counter.",
+    "Personal ids never in URLs (CFNetwork logs URLs): farm-tasks uses its default scope; DELETE bodies/ids in paths only for the user's own records. Android equivalent: no OkHttp HttpLoggingInterceptor at BODY/BASIC in release and no ids of other people in query strings.",
+    "PDFs: magic-byte %PDF check, long-timeout document session, temp files deleted on viewer dismissal.",
+    "Every built path must exist in the server's route inventory (RouteContractTests against Tests/Contract/agri-saas-routes.txt); Android needs the same contract test."
+  ],
+  "traps": [
+    {
+      "trap": "Treatment Idempotency-Key replays the ORIGINAL body, whatever is sent.",
+      "evidence": "Agrent/API/TreatmentAPI.swift and Agrent/Journal/Treatment/TreatmentRecorder.swift (owner 2026-10-14, agri-saas #1765): TreatmentAttempt mints a new key per changed draft+parcel set and settles the earlier unsettled key via GET /journal/treatments/{handle} first.",
+      "androidImplication": "A naive 'reuse key on retry' or 'new key per tap' both lose data. Port TreatmentAttempt's state machine exactly, persist the handle with the draft fingerprint, and test every landing outcome (nothing/landed/half/shortfall)."
+    },
+    {
+      "trap": "A 201 on POST /journal/treatments can record fewer parcels than were sent.",
+      "evidence": "Shortfall handling in TreatmentRecorder.swift and OutboxStore.delivered(); agri-saas CLAUDE.md 'A 2xx is delivery for every write but one'.",
+      "androidImplication": "The outbox must compare parcelCount/lines with what was sent and retain the row; treating any 2xx as delivered drops ДНЕВНИК entries silently."
+    },
+    {
+      "trap": "New fields on a persisted outbox row must be optional/defaulted.",
+      "evidence": "PendingOperations.swift decodes rows with try?; a keyNotFound makes an old row vanish.",
+      "androidImplication": "kotlinx.serialization: default every new property, ignoreUnknownKeys = true, and add a migration test that decodes rows written by the previous schema."
+    },
+    {
+      "trap": "Undo timers released with the screen never send the delete the user was told about.",
+      "evidence": "TreatmentRemoval.swift, TaskRemoval.swift, TaskBulkRemoval.swift comments (agrent-ios #672): STRONG self in the timer task.",
+      "androidImplication": "viewModelScope is cancelled when the screen leaves; run the pending delete in an application-scoped coroutine/singleton coordinator."
+    },
+    {
+      "trap": "Task create is NOT idempotent; the Android skeleton sends Idempotency-Key 'on every create'.",
+      "evidence": "Agrent/API/NewTaskAPI.swift (no key, never auto-retry); agrent-android app/src/main/java/bg/agrent/api/ApiClient.kt doc comment '2. Idempotency-Key on every create'.",
+      "androidImplication": "Make the key opt-in per route; never auto-retry POST /tasks, task links, assign or bulk delete; show the unsure note on ambiguous failure."
+    },
+    {
+      "trap": "Line-mark PATCH must always carry If-Match and must not carry Idempotency-Key.",
+      "evidence": "Agrent/API/FieldOperationAPI.swift: absent If-Match = silent last-write-wins; replay safety is the lock (alreadyApplied 200).",
+      "androidImplication": "Version is non-optional in the model; no OkHttp retry/redirect re-send for PATCH; queued mark stores the seen version and the exact body bytes."
+    },
+    {
+      "trap": "Out-of-order reads flip a just-marked line back.",
+      "evidence": "FieldOperationStore read numbering (readsStarted/shownRead/firstCurrentRead), loadAfterWrite disowns in-flight reads.",
+      "androidImplication": "Cancel or sequence in-flight loads after a write; only adopt a newer FRESH response; never replace on-screen lines with a stale cache fallback or an error."
+    },
+    {
+      "trap": "429 and 426 are queue-wide states, and the 429 must be absorbed before the attempt counter moves.",
+      "evidence": "OutboxStore.swift RateLimitPause / absorbClientTooOld; FieldOperationStore.mark '.keep' branch calls outbox.pause.absorb before enqueue.",
+      "androidImplication": "Model RateLimitPause(until) and clientTooOld as shared state consulted by live writes and the drain; tests for 'no attempt spent' on 429."
+    },
+    {
+      "trap": "Outbox rows replay under the user and farm that made them.",
+      "evidence": "PendingOperations ownerUserID/tenantSlug, belongs() fails closed; MarkRequest.farm captured when the request is built.",
+      "androidImplication": "Stamp owner and slug at enqueue from the moment of the tap (not at drain); never send another user's rows after a sign-in switch."
+    },
+    {
+      "trap": "The legacy field-operation CREATE outbox kind has no producer any more.",
+      "evidence": "LocationsAPI.createOperation has no callers; OutboxStore still replays `.create(locationID:)` rows for queues written by older builds.",
+      "androidImplication": "Android starts with no legacy rows: implement only treatment/activity and line-mark kinds unless the owner wants the spray-sheet create back."
+    },
+    {
+      "trap": "Android skeleton models are strict where iOS is lenient.",
+      "evidence": "agrent-android app/src/main/java/bg/agrent/api/Models.kt: LogEntry.title and occurredAt non-null, enums without UNKNOWN; iOS Models.swift has nullable title/occurredAt and LenientDecodable enums.",
+      "androidImplication": "Replace the skeleton models before building the journal; one null title or a new LogEntryType would otherwise fail the whole list."
+    },
+    {
+      "trap": "The Android skeleton offers a manual journal create that iOS does not have.",
+      "evidence": "agrent-android JournalApi.create(CreateLogEntry); iOS «Нов запис» opens TreatmentEntryFlow (treatments/activities only); manual entries are read-only except delete.",
+      "androidImplication": "Drop or hide the skeleton's free-form create to mirror iOS (see open question)."
+    },
+    {
+      "trap": "Journal notes are HTML; task description, resolution and comments are plain text.",
+      "evidence": "Agrent/Core/RichText.swift (journal notes) vs WorkItemModels.swift (plain text).",
+      "androidImplication": "Port RichText.plainText with the same tag allowlist; never render task text as HTML (Html.fromHtml would interpret user text)."
+    },
+    {
+      "trap": "Ciphertext envelopes can reach the client.",
+      "evidence": "WorkItemSummary.Assignee.isCipherEnvelope rejects `v1:`/`v2:` display names; TaskEdit opens an envelope description empty.",
+      "androidImplication": "Port the envelope check for assignee names and edit drafts so a decryption failure never shows or gets re-saved."
+    },
+    {
+      "trap": "Task delete semantics are described inconsistently in iOS comments.",
+      "evidence": "WorkItemAPI.swift says DELETE /tasks/{id} is a HARD delete; TaskRemoval.swift says soft delete with retention purge (backend 2, 2026-11-15); bulk route is soft.",
+      "androidImplication": "Copy must not promise permanence or recovery («завинаги» banned); treat the undo window as the only way back."
+    },
+    {
+      "trap": "Server allows more than the phone offers for task edit.",
+      "evidence": "TaskEdit.mayEdit: creator or admin (owner 2026-10-21) while updateTask checks assertCanWriteTasks only.",
+      "androidImplication": "Mirror the owner rule in the UI; do not derive affordances from the server's wider permission."
+    },
+    {
+      "trap": "Bulk delete refusal ids arrive in error.details and iOS flattens them.",
+      "evidence": "TaskBulkRemoval.refusedIDs reads params[refusedTaskIdsKey] split on newline (APIClient ErrorEnvelope flattening).",
+      "androidImplication": "Parse details.refusedTaskIds as a JSON array in the Android error envelope; unit-test with a fixture from the spec."
+    },
+    {
+      "trap": "Assignable users and machine positions must never touch disk.",
+      "evidence": "AssignableUsersAPI.swift (emails), MachinesStore.swift (driver location); house rule NoURLCache.",
+      "androidImplication": "No OkHttp disk Cache anywhere; keep these out of the ResponseCache and out of Room; add a test asserting the cache directory has no such keys."
+    },
+    {
+      "trap": "Machine/asset writes use a fresh UUID Idempotency-Key per call.",
+      "evidence": "MachinesAPI.createAsset/addTracker and TaskMachinesStore.link pass UUID().uuidString inside the call.",
+      "androidImplication": "A user retry after a lost response creates a duplicate asset/tracker on iOS; Android should hold the key per form submission (improvement) and record the divergence in PARITY notes."
+    },
+    {
+      "trap": "Farm days and campaigns are Europe/Sofia, filter days are the device calendar.",
+      "evidence": "FarmRecordAPI.farmCalendar used by MachineDayView and campaigns; JournalFilter uses device-calendar day edges for occurredFrom/occurredTo.",
+      "androidImplication": "Use explicit ZoneId per use; tests with an instant whose UTC and Sofia days differ."
+    },
+    {
+      "trap": "MECHANISATOR is locked to an API allowlist the client must respect.",
+      "evidence": "Agrent/Tabs/AppSurface.swift: allowlist farm-tasks|field-operations|tasks|locations|agro; CurrentUser.mayCreateOperations comment.",
+      "androidImplication": "Route the operator to the Mechanisator home, hide journal/assignable/dashboard surfaces, and read their tasks only via /farm-tasks without query."
+    },
+    {
+      "trap": "A 426 on a live line mark must not supersede the line's unsent marks.",
+      "evidence": "FieldOperationStore.mark .clientTooOld branch (#168).",
+      "androidImplication": "Classify 409 first, then 426, then retryable, then refused — the order matters and must be unit-tested."
+    }
+  ],
+  "openQuestions": [
+    {
+      "question": "Should the Android outbox drain in the background (WorkManager with a network constraint) or mirror iOS's triggers only (launch, foreground, «Изпрати», Retry-After alarm)?",
+      "why": "iOS deliberately has no background sending; a background drain on Android changes when regulated writes (stock deduction, ДНЕВНИК entries) leave the phone and must still honour owner/farm attribution and session-state stops.",
+      "options": [
+        "Mirror iOS triggers only",
+        "Add WorkManager CONNECTED-constraint drain from v1",
+        "Mirror iOS first, add WorkManager in a later hardening phase behind a flag"
+      ],
+      "recommended": "Mirror iOS first, add WorkManager in a later hardening phase behind a flag"
+    },
+    {
+      "question": "How should Android store the outbox: one JSON file per row with the iOS schema, or a Room table?",
+      "why": "Shared golden fixtures between platforms are only possible with the same row schema; Room adds migrations but better querying.",
+      "options": [
+        "JSON file per row in noBackupFilesDir, iOS-identical schema",
+        "Room table with a JSON payload column",
+        "DataStore"
+      ],
+      "recommended": "JSON file per row in noBackupFilesDir, iOS-identical schema"
+    },
+    {
+      "question": "Drop the skeleton's free-form manual journal create to match iOS?",
+      "why": "iOS replaced «Нов запис» with the treatment/activity flow; a free-form create on Android would write entries iOS cannot correct.",
+      "options": [
+        "Drop it (mirror iOS)",
+        "Keep it hidden behind a flag",
+        "Keep it as an Android-only extra"
+      ],
+      "recommended": "Drop it (mirror iOS)"
+    },
+    {
+      "question": "Implement the legacy field-operation CREATE outbox kind on Android?",
+      "why": "No iOS UI produces it any more; iOS only replays rows written by older builds.",
+      "options": [
+        "No — treatments/activities and line marks only",
+        "Yes, for completeness"
+      ],
+      "recommended": "No — treatments/activities and line marks only"
+    },
+    {
+      "question": "How should PDFs (БАБХ, campaign diary, activity diary) be shown on Android?",
+      "why": "iOS uses in-app Quick Look with temp files deleted on dismiss; handing files to another app via an intent exposes farm data to that app.",
+      "options": [
+        "In-app PdfRenderer viewer with a share action",
+        "ACTION_VIEW via FileProvider to an external viewer",
+        "Both: in-app first, «Отвори в…» optional"
+      ],
+      "recommended": "In-app PdfRenderer viewer with a share action"
+    },
+    {
+      "question": "Which undo window should Android use under TalkBack or Switch Access?",
+      "why": "iOS extends 5 s to 20 s when VoiceOver/Switch Control run; Android offers AccessibilityManager.getRecommendedTimeoutMillis.",
+      "options": [
+        "Fixed 20 s when touch exploration or Switch Access is enabled",
+        "getRecommendedTimeoutMillis with a 5 s base and 20 s floor",
+        "Always 5 s"
+      ],
+      "recommended": "getRecommendedTimeoutMillis with a 5 s base and 20 s floor"
+    },
+    {
+      "question": "Should Android fix the machine/asset fresh-key-per-call divergence or mirror iOS exactly?",
+      "why": "iOS mints a new Idempotency-Key per call, so a retry after a lost response can duplicate an asset or tracker.",
+      "options": [
+        "Hold one key per form submission (fix on Android, file an iOS issue)",
+        "Mirror iOS exactly"
+      ],
+      "recommended": "Hold one key per form submission (fix on Android, file an iOS issue)"
+    },
+    {
+      "question": "Is Machines (live fleet, trackers) in the first Android release or a later phase?",
+      "why": "It depends on the map platform, a 60 s poll, and admin-only writes; it is newer (owner 2026-11-09) and production has no tracker register route yet.",
+      "options": [
+        "Same phase as tasks",
+        "Later phase after maps and tasks are stable",
+        "Read-only fleet first, trackers later"
+      ],
+      "recommended": "Later phase after maps and tasks are stable"
+    },
+    {
+      "question": "Which map SDK backs the field-work maps (treatment place, task parcels, mechanisator farm map with badges, machine routes)?",
+      "why": "Needs polygons with holes, non-clickable badge markers, a user location dot, non-interactive embedded maps in scroll views, and satellite imagery; Google Maps requires Play services, MapLibre needs a tile source.",
+      "options": [
+        "Google Maps Compose",
+        "MapLibre Native with a satellite tile provider",
+        "Decide in the maps area and reuse here"
+      ],
+      "recommended": "Decide in the maps area and reuse here"
+    }
+  ]
+}
