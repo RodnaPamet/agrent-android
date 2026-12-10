@@ -37,7 +37,8 @@ class CoreIsPureJvmTest {
     @Test
     fun anAndroidImportIsReported() {
         val fixture = fixture("android-import.kt.txt")
-        assertTrue(PurityScan.source("android-import.kt", fixture).isNotEmpty(), "the android-import fixture was not reported")
+        val reported = PurityScan.source("android-import.kt", fixture)
+        assertTrue(reported.isNotEmpty(), "the android-import fixture was not reported")
     }
 
     private fun fixture(name: String): String =
@@ -53,7 +54,9 @@ internal object PurityScan {
         val code = text.lines().filterNot { it.trimStart().startsWith("//") }.joinToString("\n")
         return buildList {
             if (androidPlugin.containsMatchIn(code)) add("build script applies an Android plugin")
-            if (androidDependency.containsMatchIn(code)) add("build script declares an AndroidX or Google Android dependency")
+            if (androidDependency.containsMatchIn(code)) {
+                add("build script declares an AndroidX or Google Android dependency")
+            }
         }
     }
 

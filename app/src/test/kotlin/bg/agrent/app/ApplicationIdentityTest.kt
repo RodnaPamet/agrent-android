@@ -26,7 +26,8 @@ class ApplicationIdentityTest {
     @Test
     fun theTargetMeetsPlaysFloor() {
         val target = context.applicationInfo.targetSdkVersion
-        assertTrue("targetSdk $target is below Play's floor ${BuildConfig.PLAY_TARGET_SDK_FLOOR}", target >= BuildConfig.PLAY_TARGET_SDK_FLOOR)
+        val floor = BuildConfig.PLAY_TARGET_SDK_FLOOR
+        assertTrue("targetSdk $target is below Play's floor $floor", target >= floor)
     }
 
     @Test

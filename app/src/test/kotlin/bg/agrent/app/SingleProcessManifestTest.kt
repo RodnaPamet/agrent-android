@@ -23,8 +23,10 @@ class SingleProcessManifestTest {
     fun everyComponentRunsInTheAppProcess() {
         val flags = PackageManager.GET_ACTIVITIES or PackageManager.GET_SERVICES or
             PackageManager.GET_RECEIVERS or PackageManager.GET_PROVIDERS
-        val info = context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
-        val components: List<ComponentInfo> = listOfNotNull(info.activities, info.services, info.receivers, info.providers).flatMap { it.toList() }
+        val info = context.packageManager
+            .getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        val components: List<ComponentInfo> =
+            listOfNotNull(info.activities, info.services, info.receivers, info.providers).flatMap { it.toList() }
 
         assertTrue("no components were inspected; the lookup found nothing", components.isNotEmpty())
         for (component in components) {
