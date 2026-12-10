@@ -26,13 +26,19 @@ class AuthCallbackFilterTest {
             .addCategory(Intent.CATEGORY_BROWSABLE)
             .setPackage(context.packageName)
         return context.packageManager
-            .queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+            .queryIntentActivities(
+                intent,
+                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
+            )
             .map { it.activityInfo.name }
     }
 
     @Test
     fun theCallbackOpensMainActivity() {
-        assertEquals(listOf(MainActivity::class.java.name), resolve("${BuildConfig.AUTH_SCHEME}://auth/callback?code=x"))
+        assertEquals(
+            listOf(MainActivity::class.java.name),
+            resolve("${BuildConfig.AUTH_SCHEME}://auth/callback?code=x"),
+        )
     }
 
     @Test
@@ -52,7 +58,10 @@ class AuthCallbackFilterTest {
         // Read through the package info: Robolectric does not implement getActivityInfo with
         // ComponentInfoFlags, and the int overload is deprecated (a warning is an error here).
         val activities = context.packageManager
-            .getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_ACTIVITIES.toLong()))
+            .getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_ACTIVITIES.toLong()),
+            )
             .activities.orEmpty()
         val main = activities.single { it.name == MainActivity::class.java.name }
         assertEquals(ActivityInfo.LAUNCH_SINGLE_TASK, main.launchMode)

@@ -13,13 +13,21 @@ package bg.agrent.core
  * division. A local build keeps versionCode 1, which is below 100 and shows the name alone.
  */
 object AppVersion {
+    /** versionCode = run * BUILD_STRIDE + attempt (P0.3a); a local build stays below it. */
+    private const val BUILD_STRIDE = 100
+
+    /** Parts of a versionName: major.minor.patch. */
+    private const val NAME_PARTS = 3
+
     /** null when there is no version name, which a real build always has; the row is then
      *  left out rather than showing a blank. */
     fun text(versionName: String?, versionCode: Int): String? {
         val name = versionName?.trim().orEmpty()
-        if (name.isEmpty()) return null
-        if (versionCode < 100) return name
-        return "$name (${versionCode / 100}.${versionCode % 100})"
+        return when {
+            name.isEmpty() -> null
+            versionCode < BUILD_STRIDE -> name
+            else -> "$name (${versionCode / BUILD_STRIDE}.${versionCode % BUILD_STRIDE})"
+        }
     }
 
     /**
@@ -29,7 +37,7 @@ object AppVersion {
      */
     fun clientMajorMinor(versionName: String): String {
         val parts = versionName.trim().split('.')
-        require(parts.size == 3 && parts.all { it.isNotEmpty() && it.all(Char::isDigit) }) {
+        require(parts.size == NAME_PARTS && parts.all { it.isNotEmpty() && it.all(Char::isDigit) }) {
             "versionName must be major.minor.patch, was \"$versionName\""
         }
         return "${parts[0]}.${parts[1]}"

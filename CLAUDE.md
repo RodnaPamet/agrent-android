@@ -10,12 +10,19 @@ override everything else. One subphase per session; each subphase's prompt is in
 
 ```sh
 export ANDROID_HOME=/opt/android-sdk   # or wherever the SDK is; see docs/first-build.md
-./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug :core:test
+scripts/check.sh                       # build + tests + lint + detekt + warnings gate + test count
+scripts/check.sh --self-test && python3 scripts/test-count.py --self-test
 ```
 
-- One Gradle build at a time (limited memory; `org.gradle.workers.max=2`).
+- **Pass = `0 failures` + `source warnings: 0 / 0 allowed` + a non-zero test count per module.** CI's
+  "Build and test" job runs exactly `scripts/check.sh`, so the local loop is never narrower than CI.
+- **One Gradle invocation at a time** (limited memory; `org.gradle.workers.max=2`).
+- **Never add `--warning-mode=all`**: it moves Kotlin's warnings out of the console into Gradle's problems
+  report, and the gate would lose its subject (measured; see the header of `scripts/check.sh`).
 - On `429 Too Many Requests` from Maven Central, wait and rerun with `--max-workers=1`.
 - JDK 17 compiles; the unit-test JVM runs on 21 because Robolectric's Android 36 sandbox needs it.
+- detekt runs with the default rules plus `config/detekt/detekt.yml`, no baseline; a finding fails the build.
+- CI actions are pinned by full commit SHA with a version comment; Dependabot bumps them monthly.
 
 ## Modules
 

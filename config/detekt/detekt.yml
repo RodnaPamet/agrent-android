@@ -1,0 +1,5 @@
+# detekt's default rules, with only what Compose requires changed (buildUponDefaultConfig = true).
+naming:
+  FunctionNaming:
+    # Composable functions are PascalCase by Compose convention (they name UI elements).
+    ignoreAnnotated: ['Composable']

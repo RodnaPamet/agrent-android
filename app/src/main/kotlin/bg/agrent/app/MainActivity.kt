@@ -48,7 +48,10 @@ private fun Placeholder(version: String?) {
         ) {
             Text(text = stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
             if (version != null) {
-                Text(text = stringResource(R.string.version_label, version), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = stringResource(R.string.version_label, version),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
             }
         }
     }

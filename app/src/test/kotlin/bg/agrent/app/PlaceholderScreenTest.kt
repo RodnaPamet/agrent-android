@@ -54,6 +54,8 @@ class PlaceholderScreenTest {
 
     private fun assertInside(root: androidx.compose.ui.geometry.Rect, node: SemanticsNodeInteraction) {
         val bounds = node.fetchSemanticsNode().boundsInRoot
-        assertTrue("$bounds is not inside $root", bounds.left >= root.left && bounds.right <= root.right && bounds.top >= root.top && bounds.bottom <= root.bottom)
+        val inside = bounds.left >= root.left && bounds.right <= root.right &&
+            bounds.top >= root.top && bounds.bottom <= root.bottom
+        assertTrue("$bounds is not inside $root", inside)
     }
 }
