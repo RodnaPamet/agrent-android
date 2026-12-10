@@ -56,7 +56,7 @@ conditional on the owner's answers.
 | Phase | Title | Goal | Depends on | Device milestone | Size | Detail |
 |---|---|---|---|---|---|---|
 | **P0** | Toolchain, repository reset and Play distribution | Turn the 2026-09-20 slice into a building, guarded, signed app (`bg.agrent.app`, minSdk 29) that reaches the owner's phone from the Play internal track after every app-touching merge. | Nothing. Owner track: D-U-N-S number and the organisation Play account (decision 3), started on day one. | The owner installs build N from the internal track, then receives N+1 automatically after the next merge; the version line names the GitHub run. | 8: 4 M, 4 S | [P0](docs/roadmap/phases/P0.md) |
-| **P1** | Server and web track (agri-saas, in parallel) | Land every agri-saas change Android needs, each live and verified in production before the subphase that calls it. | Nothing for most of it. P1.2a and P1.8 after P0.1; P1.4c after P0.3a; P1.2b after P0.3b; P1.9 only on a trigger. | The production worker sends an FCM notification to a token a debug build produced; tapping it records the root-relative link. | 14: 1 L, 8 M, 4 S, 1 XS | [P1](docs/roadmap/phases/P1.md) |
+| **P1** | Server and web track (agri-saas, in parallel) | Land every agri-saas change Android needs, each live and verified in production before the subphase that calls it. | Nothing for most of it. P1.2a and P1.8 after P0.1; P1.4c after P0.3a; P1.2b after P0.3b; P1.9-A/C only on a trigger, P1.9-B/D (ruled) after P2.6 and before P18. | The production worker sends an FCM notification to a token a debug build produced; tapping it records the root-relative link. | 14: 1 L, 8 M, 4 S, 1 XS | [P1](docs/roadmap/phases/P1.md) |
 | **P2** | Network core and wire types | One OkHttp transport that stamps every request, never caches to disk, maps every failure to Bulgarian copy, builds every URL from a route catalogue checked against the server, and decodes tolerantly. | P0.2c, P0.3a, P0.4. Parallel with P1 and P3. | From the Play internal build, a diagnostics line shows whether `/api/livez` answered as agri-saas and the two headers sent; offline it reads «Няма интернет връзка.». | 7: 4 M, 3 S | [P2](docs/roadmap/phases/P2.md) |
 | **P3** | Design system, Bulgarian text and test seams | Tokens, Palette and four themes incl. «Слънце», type scale, Bulgarian text primitives, state views, forms, undo bar, charts; the debug-only fixture seam, screenshot harness and component gallery. | P0 (except P0.3b); agri-saas P1.1; P2.3 for P3.3; P2.1–P2.2 for P3.5. | The owner browses the component gallery from a Play internal build with TalkBack on and in «Слънце». | 10: 9 M, 1 S | [P3](docs/roadmap/phases/P3.md) |
 | **P4** | Identity, session and multi-farm, with a real-data journal | Browser sign-in (Google, Entra), Keystore vault, single-flight refresh, `/me`, flags, farms, every account gate, password-only link-out, encrypted cache, sign-out reset; the read-only Земеделски дневник on production data. | P2, P3; P1.2a before P4.1b's device step; P1.8 before P4.5. | Sign in with Google and Entra (account chooser each time), switch farms, read the real journal offline after a kill; a web-revoked session returns to sign-in; after Изход the cache is empty. | 12: 10 M, 2 S | [P4](docs/roadmap/phases/P4.md) |
@@ -142,7 +142,7 @@ P1.10 records each row's state under Status).
 | Server weather endpoint `/api/t/{slug}/weather/{latE2}/{lonE2}` (+ `/daily`, `/rain-since`), `OPEN_METEO_API_KEY` support | P1.7 | P12.3, P19.2a | L |
 | Google Drive return for `client=android`; soil-guide MECHANISATOR answer measured and ruled; password link-out destination | P1.8 | P16.5, P12.7, P4.5 | S |
 | `POST /api/me/farms` resolves the owner's email for bearer sessions | P1.8b | P17.1b (success path) | S |
-| Triggered: A `prompt=select_account` (P4.1 device result); B per-platform minimum version (kill-switch ruling, Q32); C https App Link auth return (P4.1 result + owner) | P1.9 | P4.1b (A, C), P18.3 (B) | S |
+| Triggered: A `prompt=select_account` (P4.1 device result); C https App Link auth return (P4.1 result + owner). Ruled 2026-12-10: B per-platform minimum version and D per-platform kill switch (`CLIENT_PAUSED`) | P1.9 | P4.1b (A, C), P18 start (B, D; after P2.6) | S |
 | P1 hardening: live re-verification, owner script, ledger states recorded here | P1.10 | P10 (FCM live) | M |
 | `push_unavailable` usage event (if Q36 is yes) | P10.3 (separate agri-saas PR) | P10.4 measurement | XS |
 | Report kind `ASSISTANT_TURN` with its snapshot and the `done` event's turn id | P18.1b | P18.1c | S |
@@ -156,6 +156,8 @@ P1.10 records each row's state under Status).
 ## Cross-phase rules
 
 From `skeleton.json` `crossPhaseRules`, updated to DECISIONS.md. Every subphase prompt restates the rules it touches.
+
+**Owner rulings of 2026-12-10** (DECISIONS.md 16–31) override the phase files where they disagree; each affected phase file carries a block saying how. One applies everywhere: **no session files an agrent-ios issue**. The owner relays Android-only improvements to iOS, so each one becomes a PARITY.md row under "For iOS (owner relays)".
 
 **Process**
 
@@ -279,9 +281,9 @@ answered, record the answer with its date in DECISIONS.md and correct the phase 
 
 | # | Question | Recommended default | Blocks | Source |
 |---|---|---|---|---|
-| Q1 | Which legal entity publishes on Play (owns the D-U-N-S and the organisation account)? | The same legal entity that sells the iOS app; request the D-U-N-S today. | P0.3b | P0 Q1 |
+| Q1 | Which legal entity publishes on Play (owns the D-U-N-S and the organisation account)? | **Answered 2026-12-10 (DECISIONS.md):** Same entity as iOS (16) | P0.3b | P0 Q1 |
 | Q2 | How does the first manual upload get a signed bundle? | One-off dispatch keeping the signed AAB as a workflow artifact for at most one day. | P0.3b | P0 Q2 |
-| Q3 | Which Firebase/Google Cloud project for Test Lab and FCM, on which plan? | One dedicated project (e.g. `agrent-mobile`) owned by the organisation, not inside `hazel-design-419410`, on Blaze with a budget alert; the Play upload service account lives there too. | P0.2c owner step, P1.4c | P0 Q3, P1 Q2 |
+| Q3 | Which Firebase/Google Cloud project for Test Lab and FCM, on which plan? | **Answered 2026-12-10 (DECISIONS.md):** New dedicated project (17) | P0.2c owner step, P1.4c | P0 Q3, P1 Q2 |
 | Q4 | Add API 36 to Test Lab? | Keep 29/33/35; add 36 once Test Lab has a stable image. | nothing (P0.2c) | P0 Q4 |
 | Q5 | Version numbers? | `0.1.0` now, `0.x` through testing, `1.0.0` at production, independent of iOS. | P0.3a | P0 Q5 |
 | Q6 | Upload-key custody? | Owner generates it locally (`scripts/make-upload-key.sh`), keeps it in a password manager; no agent holds it. | P0.3b | P0 Q6 |
@@ -290,13 +292,13 @@ answered, record the answer with its date in DECISIONS.md and correct the phase 
 | Q9 | Where does the release Firebase config live? | One secret `FIREBASE_ANDROID_CONFIG` in the `play` environment, written to a gitignored file at build time. | P10.1a, P10.3 | P10 Q9 |
 | Q10 | Reviewer account for Play review (and for the user-content review)? | Owner creates a dedicated Google account on a synthetic demo farm; credentials only in Play Console → App access; messaging reachable from P14; rotated after review. | P10.3, P14.8 | P10 Q6, P14 Q6 |
 | Q11 | Open-testing countries and size? | Bulgaria only, no cap. | P10.3 | P10 Q8 |
-| Q12 | Open testing while «Начало» still shows «Предстои»? | Yes; the listing describes only what works. | P10.3 | P10 Q7 |
+| Q12 | Open testing while «Начало» still shows «Предстои»? | **Answered 2026-12-10 (DECISIONS.md):** Yes (31) | P10.3 | P10 Q7 |
 | Q13 | Promote P14 to open testing before `assetlinks.json` is live? | Allow it; P14.8 re-checks. | P14.8 | P14 Q5 |
-| Q14 | The staged-rollout ladder? | 20% → 50% → 100%, ≥ 48 h each, Bulgaria, gated on Sentry crash-free ≥ 99.5%, Play vitals < 1.09% crashes / 0.47% ANRs, no new crash cluster. | P18.4a–c | P18 Q1 |
+| Q14 | The staged-rollout ladder? | **Answered 2026-12-10 (DECISIONS.md):** 20% → 50% → 100%, as recommended (29) | P18.4a–c | P18 Q1 |
 | Q15 | If Play refuses a staged first production release? | 100% of Bulgaria only after the beta rehearsal and P18.2 audits are green; the next release is the first staged one. | P18.4a | P18 Q5 |
 | Q16 | A halt-and-fix rehearsal in production? | Yes, at 20%, with 1.0.1 carrying only a release-notes change. | P18.4b | P18 Q15 |
 | Q17 | The contact email on the listing? | A working role address you control (the `DSA_CONTACT_EMAIL` one is fine), typed only into the Console. | P18.1a | P18 Q6 |
-| Q18 | An English listing? | Bulgarian only. | P18.1a | P18 Q7 |
+| Q18 | An English listing? | **Answered 2026-12-10 (DECISIONS.md):** **Bulgarian and English** (30) | P18.1a | P18 Q7 |
 | Q19 | The short description? | «Дневник за растителна защита, задачи и карта на стопанството.» | P18.1a | P18 Q11 |
 | Q20 | Insurance enquiry under "financial features"? | Declare none (a lead form; the app sells, lends or holds nothing). | P18.1a | P18 Q10 |
 | Q21 | "News app" in App content? | No. | P18.1a | P18 Q12 |
@@ -310,12 +312,12 @@ answered, record the answer with its date in DECISIONS.md and correct the phase 
 
 | # | Question | Recommended default | Blocks | Source |
 |---|---|---|---|---|
-| Q27 | May a MECHANISATOR register a phone for push and read «Известия»? | Allow `POST`/`DELETE` on `push-subscriptions` only (P1.3, with a test that every other refused subtree stays refused); keep «Известия» off for the operator until agri-saas #2510. | P1.3, P10.1a (operator branch) | P1 Q1, P10 Q1 |
+| Q27 | May a MECHANISATOR register a phone for push and read «Известия»? | **Answered 2026-12-10 (DECISIONS.md):** Push yes, «Известия» no (23) | P1.3, P10.1a (operator branch) | P1 Q1, P10 Q1 |
 | Q28 | How is the FCM sender authenticated? | A service-account JSON key as three env vars in `/opt/agrent/.env`, rotated yearly (container recreate). | P1.4c | P1 Q3 |
-| Q29 | Open-Meteo licence (free tier is non-commercial)? | The endpoint supports `OPEN_METEO_API_KEY` from day one; decide the commercial plan before P10.3 brings outside users; P19.2a follows the same answer. | P10.3, P19.2a | P1 Q4, P19 Q11 |
+| Q29 | Open-Meteo licence (free tier is non-commercial)? | **Answered 2026-12-10 (DECISIONS.md):** **Paid plan before production (P18), not before P10.3** (18) | P10.3, P19.2a | P1 Q4, P19 Q11 |
 | Q30 | Weather alerts (iOS has WeatherKit alerts)? | None on Android (`alertsSupported: false`), recorded in PARITY.md; МЕТЕОАЛАРМ later and separately. | P1.7, P12.3 | P1 Q5 |
 | Q31 | Web push (VAPID)? | Keep it off; revisit after production if web-only users ask. | P1.6, P18.3b | P1 Q6, P18 Q8 |
-| Q32 | A per-platform kill switch or minimum version? **DECISIONS** | No. Halt the staged rollout and rely on the contract floor (426); build P1.9-B only after an incident shows the halt is not enough; no per-feature flags for it either. | P18.3 | P1 Q7, P2 Q4, P18 Q2, P19 Q10 |
+| Q32 | A per-platform kill switch or minimum version? **DECISIONS** | **Answered 2026-12-10 (DECISIONS.md):** **Build both: P1.9-B and P1.9-D, live before P18** (19) | P18.3 | P1 Q7, P2 Q4, P18 Q2, P19 Q10 |
 | Q33 | An https App Link for the auth return? | No, unless P4.1 measures Chrome's gesture rule breaking the custom scheme (then P1.9-C). | P4.1b | P1 Q8 |
 | Q34 | Fresh account choice: ephemeral browser alone, or also `prompt=select_account`? | The ephemeral browser alone; P1.9-A only if the device script shows a remembered account. | P4.1b | P4 Q2 |
 | Q35 | Real passkeys (Credential Manager / WebAuthn), beyond iOS? **DECISIONS** | Do not build; file an issue recording the decision. | P19 | P4 Q5, P19 Q7 |
@@ -329,8 +331,8 @@ answered, record the answer with its date in DECISIONS.md and correct the phase 
 
 | # | Question | Recommended default | Blocks | Source |
 |---|---|---|---|---|
-| Q41 | Feature flags on an offline cold launch (iOS #145)? **DECISIONS** | As iOS: off on a cold offline start, last fresh value kept for the process; revisit together with iOS #145. | P4.3a | P4 Q1 |
-| Q42 | ResponseCache encryption beyond file-based encryption? **DECISIONS** | Encrypt every entry with an AndroidKeyStore AES-GCM key. | P4.6a | P4 Q3 |
+| Q41 | Feature flags on an offline cold launch (iOS #145)? **DECISIONS** | **Answered 2026-12-10 (DECISIONS.md):** Mirror iOS (27) | P4.3a | P4 Q1 |
+| Q42 | ResponseCache encryption beyond file-based encryption? **DECISIONS** | **Answered 2026-12-10 (DECISIONS.md):** Encrypt every entry (20) | P4.6a | P4 Q3 |
 | Q43 | Password-only link-out wording and destination? | P4.5's copy («Влизате с имейл и парола?», «Отвори Agrent в браузъра») and P1.8's URL; wait for a ruling if the web does not link a Google/Microsoft sign-in to a password-only account. | P4.5 | P4 Q4 |
 | Q44 | The journal's empty state before «Нов запис» exists? | «Няма записи» alone until P8, then the iOS text verbatim. | P4.7 | P4 Q6 |
 | Q45 | An interim account sheet before «Профил»? | A small sheet from the top bar (name, email, «Стопанства», Изход), replaced in P5. | P4.3b | P4 Q7 |
@@ -353,33 +355,33 @@ answered, record the answer with its date in DECISIONS.md and correct the phase 
 
 | # | Question | Recommended default | Blocks | Source |
 |---|---|---|---|---|
-| Q60 | Background drain by WorkManager (iOS has none)? | Keep it, recorded in PARITY as an Android addition. | P6.3a | P6 Q1 |
+| Q60 | Background drain by WorkManager (iOS has none)? | **Answered 2026-12-10 (DECISIONS.md):** Keep it (25) | P6.3a | P6 Q1 |
 | Q61 | How does the phone reach a local agri-saas for device tests? | Debug build to the laptop's LAN address over plain HTTP, debug-only network config, browser sign-in as a seeded synthetic user; no `adb reverse`, no injected token. | P6.3a, P6.6 | P6 Q2 |
-| Q62 | A refused outbox row (iOS keeps it forever)? | Mirror iOS; file an agrent-ios issue for a per-row discard in both apps. | P6.2b, P6.3b | P6 Q3 |
+| Q62 | A refused outbox row (iOS keeps it forever)? | **Answered 2026-12-10 (DECISIONS.md):** Mirror iOS; the per-row discard is a For-iOS row, not an issue (26) | P6.2b, P6.3b | P6 Q3 |
 | Q63 | «Прекрати мероприятието» by confirmation, not the undo bar? | Mirror iOS; a named exemption (the confirmation carries the parcel count). | P8.4a | P8 Q1 |
 | Q64 | How is a PDF shown? | In-app `PdfRenderer` viewer with «Сподели». | P8.5 | P8 Q2 |
 | Q65 | Closing a task with no signal? | Mirror iOS: online only; the line marks carry the offline work. | P9.3a | P9 Q1 |
 | Q66 | What a МЕХАНИЗАТОР's menu offers? | The admin hub only (profile, theme, sign-out). | P9.5 | P9 Q2 |
 | Q67 | A parcel tap on «Моите задачи» before P11.1? | Keep the tap and the «Предстои» placeholder. | P9.5 | P9 Q3 |
-| Q68 | Warm an operator's tasks for offline use? | Yes (`OperatorWarm`, at most 20, only with a connection), an Android addition with an iOS issue. | P9.5 | P9 Q4 |
-| Q69 | Count title/description limits in UTF-16 units? | Yes, as the server does; file an iOS issue. | P9.2 | P9 Q5 |
+| Q68 | Warm an operator's tasks for offline use? | **Answered 2026-12-10 (DECISIONS.md):** Yes; For-iOS row (26) | P9.5 | P9 Q4 |
+| Q69 | Count title/description limits in UTF-16 units? | **Answered 2026-12-10 (DECISIONS.md):** Yes; For-iOS row (26) | P9.2 | P9 Q5 |
 | Q70 | The bulk confirmation's window sentence under assistive technology? | Keep iOS's sentence; file an issue on both apps for «До 20 секунди…» wording. | P9.3b | P9 Q6 |
 
 ### E. Map, imagery and parcels
 
 | # | Question | Recommended default | Blocks | Source |
 |---|---|---|---|---|
-| Q71 | Satellite imagery source and licence for MapLibre, with or without labels? **DECISIONS** | MapTiler satellite raster with its attribution, a separate key restricted to `bg.agrent.app` (`MAPTILER_KEY`), no road or place names; production ships only a source with a written licence, and the listing does not claim imagery otherwise. | P7.2a (imagery only), P18.1a | P7 Q1, P18 Q3 |
+| Q71 | Satellite imagery source and licence for MapLibre, with or without labels? **DECISIONS** | **Answered 2026-12-10 (DECISIONS.md):** MapTiler, no labels (21) | P7.2a (imagery only), P18.1a | P7 Q1, P18 Q3 |
 | Q72 | Keep public imagery on the phone for offline use? | No, as iOS; outlines on the flat ground offline. | P7.2a | P7 Q2 |
 | Q73 | What does "approximate location only" do? | Draw the approximate circle, never name a parcel from it; hint «Местоположението е само приблизително. Натиснете, за да разрешите точно.» | P7.4 | P7 Q3 |
 | Q74 | Which oldest phone must run the map smoothly? | If none named: the slowest API 29 Test Lab device with a synthetic largest block. | P7.6 | P7 Q4 |
-| Q75 | Open the vegetation-index explainer iOS built but cannot open? | Yes, as a bottom sheet; an issue asks iOS to attach its sheet. | P11.4 | P11 Q1 |
-| Q76 | The orthophoto licence rule: is the `agro.orthophoto` flag (owner's farm and named testers) the whole gate during open testing, and in the listing? **DECISIONS** | Yes, the flag is the gate as on iOS; no listing claim until the МЗХ licence is written and the flag is on in production. | P11.5, P11.7, P18.1a | P11 Q2, P18 Q4 |
+| Q75 | Open the vegetation-index explainer iOS built but cannot open? | **Answered 2026-12-10 (DECISIONS.md):** Yes; For-iOS row (26) | P11.4 | P11 Q1 |
+| Q76 | The orthophoto licence rule: is the `agro.orthophoto` flag (owner's farm and named testers) the whole gate during open testing, and in the listing? **DECISIONS** | **Answered 2026-12-10 (DECISIONS.md):** Yes, the flag is the gate (22) | P11.5, P11.7, P18.1a | P11 Q2, P18 Q4 |
 | Q77 | Draw the web's cadastre boundaries overlay? | Not in P11; no in P19 for now. | P19.3f | P11 Q3, P19 Q4 |
 | Q78 | Run a «ФБ» number search when the orthophoto is off for the person? | Yes, as iOS. | P11.3b | P11 Q4 |
 | Q79 | Show a lessor's name and ЕИК from the farm's own lease in the owners sheet? | Yes, while the sheet is open; never stored, logged or sent to crash reports. | P11.3c | P11 Q5 |
 | Q80 | Device script: create a real block «Тест импорт» (then delete it), and provide an account outside the orthophoto cohort? | Yes to both; add a READER test member if no second account exists. | P11.7 | P11 Q6 |
-| Q81 | Send an `Idempotency-Key` on the weed-observation create (iOS does not)? | Yes; an issue asks iOS to match. | P11.2a | P11 Q7 |
+| Q81 | Send an `Idempotency-Key` on the weed-observation create (iOS does not)? | **Answered 2026-12-10 (DECISIONS.md):** Yes; For-iOS row (26) | P11.2a | P11 Q7 |
 
 ### F. «Начало», agronomy and weather
 
@@ -406,7 +408,7 @@ answered, record the answer with its date in DECISIONS.md and correct the phase 
 
 | # | Question | Recommended default | Blocks | Source |
 |---|---|---|---|---|
-| Q93 | The listing form's region: picker or free text? | The oblast picker (server accepts only the 28 codes); an iOS issue to match. | P14.4a | P14 Q1 |
+| Q93 | The listing form's region: picker or free text? | **Answered 2026-12-10 (DECISIONS.md):** Oblast picker; For-iOS row (26) | P14.4a | P14 Q1 |
 | Q94 | Fulfil, withdraw, retract and block: confirmation or undo bar? | Keep iOS's confirmation for all, as named exceptions (they notify others and cannot be reversed). | P14.4b, P14.6b, P14.7 | P14 Q2 |
 | Q95 | Who flips `social.person-blocks`, `social.direct-messages`, `social.farm-registration` and `social.public-profile` for the device scripts? | The owner, from the flag console, for the test accounts' cohort only (person-blocks before P14.8); agents never touch the flag table. | P14.8, P15.7, P17.5 | P14 Q3, P15 Q8, P17 Q10 |
 | Q96 | «Моите сигнали» status words and subject names? | «Получен», «В преглед», «С решение», «Отхвърлен»; empty «Нямате изпратени сигнали.»; new kinds «Лично съобщение», «Публикация в канал». | P14.7, P15.6 | P14 Q4, P15 Q5 |
@@ -421,7 +423,7 @@ answered, record the answer with its date in DECISIONS.md and correct the phase 
 
 | # | Question | Recommended default | Blocks | Source |
 |---|---|---|---|---|
-| Q103 | Assistant keep-alive: is an app-scoped turn enough? **DECISIONS** | No foreground service; if the stream is cut, «Връзката прекъсна, преди отговорът да пристигне. Задайте въпроса отново.»; reconsider only if it happens often (device step 4 measures it). | P16.2 | P16 Q1 |
+| Q103 | Assistant keep-alive: is an app-scoped turn enough? **DECISIONS** | **Answered 2026-12-10 (DECISIONS.md):** No foreground service (24) | P16.2 | P16 Q1 |
 | Q104 | Reporting an assistant answer in the app (Play AI-content policy)? | Already planned: not in P16; agri-saas P18.1b and «Сигнализирай» on an answer in P18.1c, before production. Confirm. | P18.1b–c | P16 Q2 |
 | Q105 | The assistant button on the operator's screen (server refuses the role)? | Hide it; file the iOS issue. | P16.1b | P16 Q4 |
 | Q106 | «Изтрий всичко запомнено» and «Изтрий всички разговори»: confirmation or undo? | Keep iOS's question, as named exceptions. | P16.3 | P16 Q5 |
@@ -437,7 +439,7 @@ answered, record the answer with its date in DECISIONS.md and correct the phase 
 | Q111 | The recents cover on API 29–32? | `setRecentsScreenshotEnabled(false)` on 33+; `FLAG_SECURE` on 29–32 only while a farm-profile screen is resumed. | P17.3a | P17 Q4 |
 | Q112 | The «picture could not be loaded» sentence? | «Снимката не може да бъде заредена. Проверете връзката и опитайте отново.» | P17.1a | P17 Q5 |
 | Q113 | Stop an administrator deactivating themselves? | Mirror iOS (no client guard). | P17.2 | P17 Q6 |
-| Q114 | One idempotency key per submission for machine links, new machines and trackers? | Yes; file the iOS issue. | P17.4a–c | P17 Q7 |
+| Q114 | One idempotency key per submission for machine links, new machines and trackers? | **Answered 2026-12-10 (DECISIONS.md):** Yes; For-iOS row (26) | P17.4a–c | P17 Q7 |
 | Q115 | How is the device milestone's machine alert produced? | The owner uses the simulated position source on a test farm (or a real tracked machine); agents never trigger it. | P17.5 | P17 Q8 |
 | Q116 | Brand media on the public profile? | Mirror iOS (none); one issue for both apps. | P17.3b | P17 Q9 |
 
@@ -449,7 +451,7 @@ answered, record the answer with its date in DECISIONS.md and correct the phase 
 | Q118 | Should a MECHANISATOR see the wind on the block map? | Keep it refused for now (consistent with Q83). | P19.2a, P19.2c | P19 Q1 |
 | Q119 | Calendar overrides have no web page. | File the agri-saas issue; use the iPhone until it ships; nothing on Android. | P19.1 | P19 Q2 |
 | Q120 | A row in «Админ» linking to the web consoles on the platform farm? | No row. | P19.1 | P19 Q3 |
-| Q121 | Which Android-only candidates to build? | «Моите устройства» yes; web export link yes; more App Links yes; home-screen widget only if you would use it; offline basemap pack no; cadastre overlay no for now. | P19.3a–f | P19 Q4 |
+| Q121 | Which Android-only candidates to build? | **Answered 2026-12-10 (DECISIONS.md):** **All four: «Моите устройства», widget, map weather overlays, and the offline basemap pack (yes)**; export link and App Links yes; cadastre overlay no (28) | P19.3a–f | P19 Q4 |
 | Q122 | Revoking a session: confirmation or undo bar? | Confirmation, as a named exception (cannot be restored). | P19.3a | P19 Q5 |
 | Q123 | Name the phone in «Моите устройства»? | Send the user agent `Agrent/<version> (Android <release>)`, no device identifier. | P19.3a | P19 Q6 |
 | Q124 | Wording when the wind forecast is up to 3 h old? | Reuse P12.3's stale wording if it has one; otherwise nothing. | P19.2b | P19 Q8 |
@@ -488,7 +490,8 @@ account not yet started.
 | Item | State | Date read | Evidence |
 |---|---|---|---|
 | P1.1–P1.8b | planned | — | |
-| P1.9 A / B / C | not triggered | — | |
+| P1.9 A / C | not triggered | — | |
+| P1.9 B / D | ruled 2026-12-10, not built | — | |
 | P18.1b, P18.3b, P19.2a | planned | — | |
 | agri-saas #2948 tracker routes | not live at `c001ef6` | 2026-12-10 | `src/generated/route-inventory.json` |
 
