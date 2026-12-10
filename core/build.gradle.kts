@@ -21,12 +21,3 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
 }
-
-// THROWAWAY (P0.2a gate proof): :core collects zero tests while Gradle stays green, so only the
-// test-count gate can fail the job. Reverted next commit.
-tasks.test {
-    filter {
-        excludeTestsMatching("*")
-        isFailOnNoMatchingTests = false
-    }
-}
