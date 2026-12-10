@@ -8,7 +8,7 @@ export const meta = {
   ],
 }
 
-const S = '/tmp/claude-0/s/760406529356/scratchpad'
+const S = '/home/user/agrent-android/docs/roadmap/research'
 
 const CONTEXT = `CONTEXT. You are planning a native ANDROID app (Kotlin + Jetpack Compose, repo /home/user/agrent-android — today a 718-line auth+journal skeleton from 2026-09-20, never run on a device) that must MIRROR the Agrent iOS app (/home/user/agrent-ios, SwiftUI, ~95k lines, 216 test files, shipping to TestFlight after every merge). Server/API: agri-saas (/home/user/agri-saas). A full read-only inventory has been made. READ ${S}/digest.md IN FULL FIRST (it is the compact catalogue: every iOS feature with size, platform APIs, Android approach and dependencies; cross-cutting concerns; traps already paid for; the iOS test/CI/guard system; the iOS decision record with owner rulings and the iOS P-phase history; server readiness for Android; the web page list mapped to iOS; what the installed PWA already does on Android). Full detail per area is in ${S}/inventory/<slug>.json (slugs: api-core, locations, field-work, shell-design, identity-admin, market, social-ai-content, agronomy, tests-ci, docs, server-android, web-pages, web-pwa) — grep them when the digest is not enough. Do not modify any repository.
 
