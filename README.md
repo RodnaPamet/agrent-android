@@ -9,12 +9,23 @@ tests and owner device script. The owner's decisions of 2026-12-10 are in
 [docs/roadmap/phases/](docs/roadmap/phases/) and the research behind it under
 [docs/roadmap/research/](docs/roadmap/research/).
 
+## Build
+
+Ubuntu 24.04 with JDK 17 and 21 (21 only runs the Robolectric tests), the Android SDK platform `android-37.2`, and
+`ANDROID_HOME` set. The full setup is [docs/first-build.md](docs/first-build.md).
+
+```bash
+./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug :core:test
+```
+
+Warnings are errors in every module, and there is no lint baseline. Run one Gradle build at a time.
+
 **The 2026-09-20 plan below is superseded** and kept for its history and its traps. In particular, it no longer
 holds that Android needs no server change (P1 is a whole agri-saas track), that the `applicationId` is `bg.agrent`
 (it is `bg.agrent.app`, decision 4), that minSdk is 26 (it is 29, decision 12), that tokens live in
 `EncryptedSharedPreferences` (deprecated; P4 uses an AndroidKeyStore vault), or that the Field Journal slice is the
 first step (P0 resets the repository and P4 rebuilds the journal on the current iOS rules). The code it describes is
-deleted by P0.1; git history keeps it.
+deleted by P0.1; git history keeps it at commit `cbf7a03`.
 
 ---
 
@@ -28,7 +39,7 @@ produces an 11 MB `app-debug.apk` on Ubuntu 24.04 with JDK 17. Three fixes were
 needed to get there; see the git history. It has not yet been RUN on a device. The wire shapes
 were taken from the iOS client's *confirmed* models rather than re-derived, so
 the decode bugs it already paid for are not repeated here. The reasoning is in
-[docs/backend-contract.md](docs/backend-contract.md).
+[docs/history/2026-09-20-backend-contract.md](docs/history/2026-09-20-backend-contract.md).
 
 ---
 

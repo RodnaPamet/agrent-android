@@ -15,3 +15,6 @@ keystore.properties
 
 # OS
 .DS_Store
+
+# Kotlin 2 compiler session data
+.kotlin/

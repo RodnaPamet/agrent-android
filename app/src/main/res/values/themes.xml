@@ -1,16 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!--
-      A Compose-only app needs almost nothing from the XML theme system: the
-      colours, typography and shapes all come from MaterialTheme in Kotlin.
-
-      Inheriting from the FRAMEWORK theme rather than Theme.Material3.* avoids
-      pulling in com.google.android.material for a single style reference. The
-      Material3 theme names are not available from the Compose material3
-      artifact — that was the first build failure here.
+      A Compose-only app needs almost nothing from the XML theme system: colours, type and
+      shapes come from MaterialTheme in Kotlin (the Agrent tokens arrive in P3). Inheriting
+      from the FRAMEWORK theme avoids pulling in com.google.android.material for a single
+      style reference.
     -->
-    <style name="Theme.Agrent" parent="@android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:statusBarColor">@android:color/transparent</item>
-        <item name="android:windowBackground">@android:color/white</item>
-    </style>
+    <style name="Theme.Agrent" parent="@android:style/Theme.Material.Light.NoActionBar" />
 </resources>
