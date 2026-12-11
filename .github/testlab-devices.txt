@@ -1,0 +1,11 @@
+# Firebase Test Lab devices for .github/workflows/test-lab.yml, one gcloud --device value per line
+# (decision 15: virtual devices at API 29, 33 and 35; 29 is minSdk). The workflow reads this file
+# and nothing else for devices; TestLabMatrixGuard holds the API levels to exactly {29, 33, 35}.
+# No locale is set on purpose: Test Lab's default is English, like the owner's phones, and the app
+# must show Bulgarian whatever the device language is.
+#
+# UNVERIFIED until P0.2c-owner: chosen from Google's published Test Lab model list, not yet checked
+# against `gcloud firebase test android models list --filter=form=VIRTUAL` for project agrent-android.
+model=MediumPhone.arm,version=29
+model=MediumPhone.arm,version=33
+model=MediumPhone.arm,version=35

@@ -24,6 +24,10 @@ scripts/check.sh --self-test && python3 scripts/test-count.py --self-test && pyt
 - JDK 17 compiles; the unit-test JVM runs on 21 because Robolectric's Android 36 sandbox needs it.
 - detekt runs with the default rules plus `config/detekt/detekt.yml`, no baseline; a finding fails the build.
 - CI actions are pinned by full commit SHA with a version comment; Dependabot bumps them monthly.
+- Instrumented tests (`app/src/androidTest`) compile in `scripts/check.sh` but run only on Firebase Test Lab
+  (`.github/workflows/test-lab.yml`, API 29/33/35, never on `pull_request`). Without an emulator, run a branch there
+  by dispatching on master: `gh api -X POST repos/RodnaPamet/agrent-android/actions/workflows/test-lab.yml/dispatches
+  -f ref=master -f 'inputs[ref]=<branch>'`. The lane is dormant until the owner sets `TESTLAB_ENABLED=true`.
 
 ## Modules
 
@@ -77,6 +81,7 @@ table below differs from the registry.
 | `list-chrome` | No raw TextField, ListItem, ExposedDropdownMenuBox, SearchBar or DatePicker outside the house field, row, picker and date files | `*/src/main/**/*.kt` | no, arms in P3.4 |
 | `form-surface` | Scaffold( only in PageScaffold.kt and ModalBottomSheet( only in the house sheet | `*/src/main/**/*.kt` | no, arms in P3.3 |
 | `app-routes` | Every path-shaped string literal in shipped code is produced by an enumerated route builder | `*/src/main/**/*.kt` | no, arms in P2.5 |
+| `test-lab-matrix` | The Test Lab device list is exactly API 29, 33 and 35, and test-lab.yml reads only it, never triggers on pull_request, takes ref and prove_red, refuses a non-branch ref and builds before writing the key | `.github/testlab-devices.txt`, `.github/workflows/test-lab.yml`, `.github/workflows/play-internal.yml`, `app/build.gradle.kts` | yes (floor 2) |
 <!-- guards-table:end -->
 
 ## Route contract

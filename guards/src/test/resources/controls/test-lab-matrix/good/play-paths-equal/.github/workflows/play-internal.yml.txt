@@ -1,0 +1,9 @@
+name: Play
+on:
+  push:
+    branches: [master]
+    paths:
+      - core/**
+      - "app/**"
+permissions:
+  contents: read

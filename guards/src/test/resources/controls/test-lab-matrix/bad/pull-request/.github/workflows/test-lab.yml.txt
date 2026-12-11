@@ -1,0 +1,29 @@
+name: Test Lab
+# Never pull_request: the guard reads past this comment.
+on:
+  pull_request:
+  push:
+    branches: [master]
+    paths:
+      - "app/**"
+      - "core/**"
+  workflow_dispatch:
+    inputs:
+      prove_red:
+        type: boolean
+        default: false
+      ref:
+        type: string
+        default: ""
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - run: git ls-remote --exit-code "$URL" "refs/heads/$REF"
+      - run: ./gradlew assembleDebug assembleDebugAndroidTest
+      - run: |
+          umask 077
+          printf '%s' "$KEY" > "$RUNNER_TEMP/key.json"
+      - run: while read -r line; do devices+=(--device "$line"); done < .github/testlab-devices.txt

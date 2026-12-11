@@ -1,0 +1,10 @@
+name: Play
+on:
+  push:
+    branches: [master]
+    paths:
+      - "app/**"
+      - "core/**"
+      - "gradle/**"
+permissions:
+  contents: read

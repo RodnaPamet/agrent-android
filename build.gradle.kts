@@ -16,5 +16,7 @@ subprojects {
     extensions.configure<io.gitlab.arturbosch.detekt.extensions.DetektExtension> {
         buildUponDefaultConfig = true
         config.setFrom(rootProject.file("config/detekt/detekt.yml"))
+        // The defaults stop at main and test; the instrumented tests (P0.2c) are code a person wrote too.
+        source.setFrom(files("src/main/kotlin", "src/test/kotlin", "src/androidTest/kotlin").filter { it.exists() })
     }
 }
