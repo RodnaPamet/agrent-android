@@ -18,5 +18,6 @@ object Guards {
         ListChromeGuard,
         FormSurfaceGuard,
         AppRoutesGuard,
+        TestLabMatrixGuard,
     )
 }

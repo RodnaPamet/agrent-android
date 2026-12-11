@@ -30,6 +30,10 @@ android {
         buildConfigField("String", "AUTH_SCHEME", "\"$authScheme\"")
         buildConfigField("String", "BASE_URL", "\"${agrentProperty("baseUrl")}\"")
         buildConfigField("int", "PLAY_TARGET_SDK_FLOOR", agrentProperty("playTargetSdkFloor"))
+
+        // Instrumented tests run on Firebase Test Lab only (P0.2c, .github/workflows/test-lab.yml):
+        // agent sessions have no emulator.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     androidResources {
@@ -97,4 +101,10 @@ dependencies {
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
+
+    androidTestImplementation(libs.junit4)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }

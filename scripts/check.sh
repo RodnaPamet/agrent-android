@@ -38,7 +38,9 @@ set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
 ALLOWED=0
-GRADLE_TASKS=(assembleDebug testDebugUnitTest lintDebug detekt :core:test :guards:test)
+# assembleDebugAndroidTest compiles the instrumented tests on every PR (warnings are errors there too):
+# they RUN only on Test Lab (test-lab.yml, P0.2c), which never runs on a pull request.
+GRADLE_TASKS=(assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug detekt :core:test :guards:test)
 
 # Source warnings in a build log, one per line, de-duplicated.
 source_warnings() {

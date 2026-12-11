@@ -1,0 +1,251 @@
+name: Test Lab
+
+# The instrumented launch smoke on Firebase Test Lab virtual devices at API 29, 33 and 35 (decision 15,
+# P0.2c). Agent sessions have no emulator, so this is also the pre-merge path for any branch that adds or
+# changes androidTest classes: dispatch it ON MASTER with inputs.ref=<branch>.
+#
+#   gh api -X POST repos/RodnaPamet/agrent-android/actions/workflows/test-lab.yml/dispatches \
+#     -f ref=master -f 'inputs[ref]=<branch>'
+#
+# It is DORMANT until the owner step (P0.2c-owner) sets the repository variable TESTLAB_ENABLED=true:
+# until then every run prints a notice and succeeds. It is not a required check.
+#
+# Never `pull_request` (TestLabMatrixGuard refuses one): every run costs Test Lab quota, and the key in
+# the `testlab` environment must never sit next to code a stranger wrote. Only collaborators with write
+# access can dispatch, the branch is built before the key is written, and Test Lab only ever runs the
+# DEBUG build with no credentials in it, so nothing it launches can sign in or make a real write.
+
+on:
+  push:
+    branches: [master]
+    # The same filter as the Play upload (P0.3a, play-internal.yml); TestLabMatrixGuard keeps the two equal
+    # once both exist. A merge that changes no app code needs no device run.
+    paths:
+      - "app/**"
+      - "core/**"
+      - "build-logic/**"
+      - "gradle/**"
+      - "*.gradle.kts"
+      - "gradle.properties"
+  workflow_dispatch:
+    inputs:
+      prove_red:
+        description: "Pass agrentExpectFailure=true: the matrix MUST fail (the lane's positive control)"
+        type: boolean
+        default: false
+      ref:
+        description: "Branch of this repository to test; empty means the commit the run was dispatched on"
+        type: string
+        default: ""
+
+# Two device runs at once would only double the quota spent; a later push does not make an earlier
+# one's result worthless, so nothing is cancelled.
+concurrency:
+  group: test-lab
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Launch smoke (API 29, 33, 35)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Deployment branches: master only (owner step). Every run is dispatched on master, and the branch
+    # under test travels in inputs.ref, so that rule holds for branch runs too.
+    environment: testlab
+    steps:
+      # 1. Dormant until enabled; once enabled, a missing credential is a hard failure, never a quiet skip.
+      - name: Is the lane configured?
+        id: gate
+        env:
+          ENABLED: ${{ vars.TESTLAB_ENABLED }}
+          PROJECT_ID: ${{ vars.TESTLAB_PROJECT_ID }}
+          HAS_KEY: ${{ secrets.FIREBASE_TESTLAB_SA_JSON != '' }}
+        run: |
+          missing=()
+          [ "$HAS_KEY" = "true" ] || missing+=("secret FIREBASE_TESTLAB_SA_JSON (environment testlab)")
+          [ -n "$PROJECT_ID" ] || missing+=("variable TESTLAB_PROJECT_ID (environment testlab)")
+          if [ "$ENABLED" != "true" ]; then
+            missing+=("variable TESTLAB_ENABLED=true (repository)")
+            list=$(IFS=';'; echo "${missing[*]}")
+            echo "::notice::Test Lab lane not configured; nothing was run. Missing: ${list}. See the P0.2c-owner issue."
+            echo "### Test Lab lane not configured" >> "$GITHUB_STEP_SUMMARY"
+            echo "Dormant: nothing was built or run. Missing: ${list}." >> "$GITHUB_STEP_SUMMARY"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            for m in "${missing[@]}"; do echo "::error::TESTLAB_ENABLED is true but ${m} is missing"; done
+            exit 1
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      # 2. The ref must name a branch of THIS repository: a tag, a SHA, refs/pull/… or a fork is refused
+      #    before anything is checked out or built. The branch is resolved to one SHA here, and that SHA is
+      #    what is built, so a push during the run cannot change what is tested.
+      - name: Resolve the ref
+        id: ref
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          REF: ${{ inputs.ref }}
+          DISPATCHED_SHA: ${{ github.sha }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+        run: |
+          if [ -z "$REF" ]; then
+            name="${GITHUB_REF_NAME}"
+            sha="$DISPATCHED_SHA"
+          else
+            case "$REF" in
+              refs/*|*..*|*' '*|-*)
+                echo "::error::ref '$REF' is not a branch name of this repository; refused before any build"
+                exit 1 ;;
+            esac
+            if ! git check-ref-format --branch "$REF" > /dev/null 2>&1; then
+              echo "::error::ref '$REF' is not a valid branch name; refused before any build"
+              exit 1
+            fi
+            if ! line=$(git ls-remote --exit-code "$REPO_URL" "refs/heads/$REF"); then
+              echo "::error::ref '$REF' is not a branch of ${GITHUB_REPOSITORY}; refused before any build"
+              exit 1
+            fi
+            name="$REF"
+            sha="${line%%[[:space:]]*}"
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Test Lab launch smoke"
+            echo "- Branch: \`$name\`"
+            echo "- Commit: \`$sha\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.ref.outputs.sha }}
+          persist-credentials: false
+
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: gradle/actions/wrapper-validation@9de80aa3c95575db3e2f0b073e31fbed0151b9b6 # v6.5.0
+
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Point Gradle at the JDK
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          mkdir -p ~/.gradle
+          echo "org.gradle.java.installations.fromEnv=JAVA_HOME_17_X64" >> ~/.gradle/gradle.properties
+          echo "org.gradle.java.installations.auto-download=false" >> ~/.gradle/gradle.properties
+
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: gradle/actions/setup-gradle@9de80aa3c95575db3e2f0b073e31fbed0151b9b6 # v6.5.0
+
+      - name: Android SDK platform
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" > /dev/null
+
+      # 3. Build BEFORE the key exists on the runner, so branch code never executes while the credential
+      #    is on disk. Debug only: Test Lab never runs a release build or anything that can sign in.
+      - name: Build the app and test APKs
+        if: steps.gate.outputs.enabled == 'true'
+        run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+
+      # 4. The key, written umask 077 (agrent-ios testflight.yml "Write the API key"), then the matrix.
+      - name: Write the service account key
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          SA_JSON: ${{ secrets.FIREBASE_TESTLAB_SA_JSON }}
+        run: |
+          umask 077
+          printf '%s' "$SA_JSON" > "$RUNNER_TEMP/testlab-sa.json"
+
+      - name: Run the matrix
+        id: matrix
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          PROJECT_ID: ${{ vars.TESTLAB_PROJECT_ID }}
+          PROVE_RED: ${{ inputs.prove_red }}
+        run: |
+          command -v gcloud > /dev/null || { echo "::error::gcloud is not on this runner image"; exit 1; }
+          gcloud auth activate-service-account --key-file="$RUNNER_TEMP/testlab-sa.json" --quiet
+          devices=()
+          while IFS= read -r line; do
+            case "$line" in ''|'#'*) continue ;; esac
+            devices+=(--device "$line")
+          done < .github/testlab-devices.txt
+          [ "${#devices[@]}" -gt 0 ] || { echo "::error::.github/testlab-devices.txt lists no device"; exit 1; }
+          extra=()
+          if [ "$PROVE_RED" = "true" ]; then
+            extra+=(--environment-variables agrentExpectFailure=true)
+            echo "- Mode: **prove_red** (this matrix must FAIL)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          set +e
+          gcloud firebase test android run \
+            --project "$PROJECT_ID" \
+            --type instrumentation \
+            --app app/build/outputs/apk/debug/app-debug.apk \
+            --test app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
+            "${devices[@]}" "${extra[@]}" \
+            --timeout 10m \
+            --results-history-name agrent-android-launch-smoke \
+            --format=json > "$RUNNER_TEMP/matrix.json" 2> "$RUNNER_TEMP/matrix.log"
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/matrix.log"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+
+      # 5. Outcome, executed test cases and the results link. A green matrix that executed nothing is not
+      #    green: zero test cases fails the job whatever gcloud said.
+      - name: Report the matrix
+        if: steps.gate.outputs.enabled == 'true' && steps.matrix.outcome != 'skipped'
+        env:
+          STATUS: ${{ steps.matrix.outputs.status }}
+          PROVE_RED: ${{ inputs.prove_red }}
+        run: |
+          python3 - "$RUNNER_TEMP/matrix.json" "$RUNNER_TEMP/matrix.log" "$STATUS" "$PROVE_RED" <<'PY'
+          import json, os, re, sys
+          matrix_path, log_path, status, prove_red = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+          try:
+              rows = json.load(open(matrix_path))
+          except (OSError, ValueError):
+              rows = []
+          log = open(log_path, errors="replace").read() if os.path.exists(log_path) else ""
+          link = re.search(r"https://console\.firebase\.google\.com/\S+", log)
+          cases = 0
+          out = ["", "| Device | Outcome | Details |", "|---|---|---|"]
+          for row in rows if isinstance(rows, list) else []:
+              details = str(row.get("test_details", ""))
+              cases += sum(int(n) for n in re.findall(r"(\d+) test cases?", details))
+              out.append(f"| {row.get('axis_value', '?')} | {row.get('outcome', '?')} | {details} |")
+          out.append("")
+          out.append(f"- gcloud exit status: `{status or 'none'}`")
+          out.append(f"- Test cases executed: **{cases}**")
+          out.append(f"- Results: {link.group(0).rstrip('].') if link else 'no link in the gcloud log'}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("\n".join(out) + "\n")
+          if cases == 0:
+              print("::error::the matrix executed 0 test cases; a run that tested nothing is not green")
+              sys.exit(1)
+          if status != "0":
+              what = "prove_red: the matrix failed, as it must" if prove_red == "true" else "the matrix failed"
+              print(f"::error::{what} (gcloud exit {status})")
+              sys.exit(1)
+          if prove_red == "true":
+              print("::error::prove_red: the matrix PASSED with agrentExpectFailure=true; the test is not running as written")
+              sys.exit(1)
+          PY
+
+      # 6. The key never outlives the job, whatever happened above.
+      - name: Remove the service account key
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/testlab-sa.json"
+          if command -v gcloud > /dev/null; then gcloud auth revoke --all --quiet > /dev/null 2>&1 || true; fi

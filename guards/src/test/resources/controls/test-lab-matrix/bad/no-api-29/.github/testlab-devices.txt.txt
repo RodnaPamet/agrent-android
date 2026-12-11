@@ -1,0 +1,3 @@
+# a comment
+model=MediumPhone.arm,version=33
+model=MediumPhone.arm,version=35
