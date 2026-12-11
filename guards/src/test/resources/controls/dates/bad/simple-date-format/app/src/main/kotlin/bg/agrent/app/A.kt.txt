@@ -1,0 +1,3 @@
+package bg.agrent.app
+
+val f = java.text.SimpleDateFormat("d MMM")

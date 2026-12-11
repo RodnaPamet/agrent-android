@@ -1,0 +1,3 @@
+<resources>
+    <string name="m">a &#xB7; b</string>
+</resources>

@@ -1,0 +1,4 @@
+package bg.agrent.app
+
+val name = "Agrent"
+val pkg = "bg.agrent.app"

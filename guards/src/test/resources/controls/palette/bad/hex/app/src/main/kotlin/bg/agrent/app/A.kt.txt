@@ -1,0 +1,3 @@
+package bg.agrent.app
+
+val c = Color(0xFF00FF00)

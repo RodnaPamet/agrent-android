@@ -1,0 +1,1 @@
+GRADLE_TASKS=(testDebugUnitTest :core:test)

@@ -1,0 +1,46 @@
+name: agri-saas routes
+
+# IS THE VENDORED ROUTE SNAPSHOT STILL WHAT THE SERVER SERVES?
+#
+# The route contract checks the app's paths against contract/agri-saas-routes.txt,
+# a snapshot stamped with the agri-saas commit it came from. A snapshot keeps PR CI
+# here independent of the other repo: the server changes about daily, and a live
+# fetch would redden unrelated PRs on its schedule. The price is that the snapshot
+# goes stale silently. This job is what makes it loud. (agrent-ios has the same
+# job, agrent-ios#132; this one runs at minute 41 rather than 17 so the two repos'
+# runs are told apart.)
+#
+# NOT ON PULL REQUESTS, deliberately: it reads another repository's branch, and
+# coupling a PR's verdict to that is exactly what the snapshot exists to avoid.
+#
+# It FAILS ON ANY ROUTE DIFFERENCE, including the routine additive kind, because a
+# red run is the prompt to refresh (run the script, commit, open a PR). A stamp that
+# moved with no route changing passes. The comparison is scripts/routes-drift.py,
+# which carries its own self-test in the Guards job.
+
+on:
+  schedule:
+    - cron: "41 6 * * 1"   # Mondays 06:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agri-saas-routes
+  cancel-in-progress: true
+
+jobs:
+  diff:
+    name: Snapshot matches agri-saas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The same script a developer runs, so the job cannot disagree with a local
+      # refresh about format. Which agri-saas branch it reads is set in the script.
+      - name: Regenerate from agri-saas
+        run: OUT="$RUNNER_TEMP/routes.txt" scripts/refresh-agri-saas-routes.sh
+
+      - name: Compare with the vendored snapshot
+        run: scripts/routes-drift.py "$RUNNER_TEMP/routes.txt"

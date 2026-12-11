@@ -1,0 +1,3 @@
+package bg.agrent.app
+
+val p = "/api/t/agrent/journal"

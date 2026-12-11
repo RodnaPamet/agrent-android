@@ -16,4 +16,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Agrent"
-include(":app", ":core")
+include(":app", ":core", ":guards")

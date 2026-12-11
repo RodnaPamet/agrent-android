@@ -1,0 +1,4 @@
+app/src/main/res/values/strings.xml
+build.gradle.kts
+build-logic/settings.gradle.kts
+gradle/wrapper/gradle-wrapper.jar

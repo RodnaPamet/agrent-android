@@ -38,7 +38,7 @@ set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
 ALLOWED=0
-GRADLE_TASKS=(assembleDebug testDebugUnitTest lintDebug detekt :core:test)
+GRADLE_TASKS=(assembleDebug testDebugUnitTest lintDebug detekt :core:test :guards:test)
 
 # Source warnings in a build log, one per line, de-duplicated.
 source_warnings() {

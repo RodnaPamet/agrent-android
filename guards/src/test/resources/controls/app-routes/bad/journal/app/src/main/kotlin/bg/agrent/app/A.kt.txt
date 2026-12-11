@@ -1,0 +1,3 @@
+package bg.agrent.app
+
+fun journal(slug: String) = "/api/t/$slug/journal"

@@ -1,0 +1,6 @@
+package bg.agrent.app
+
+@Composable
+fun F(v: String) {
+    OutlinedTextField(value = v, onValueChange = {})
+}

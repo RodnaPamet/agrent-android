@@ -1,0 +1,3 @@
+package bg.agrent.app
+
+val c = MaterialTheme.colorScheme.primary
