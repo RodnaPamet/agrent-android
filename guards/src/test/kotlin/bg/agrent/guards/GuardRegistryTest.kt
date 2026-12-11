@@ -52,7 +52,7 @@ class GuardRegistryTest {
 
     @TestFactory
     fun theRealTreePassesEveryGuard(): List<DynamicTest> = Guards.all.map { guard ->
-        DynamicTest.dynamicTest(guard.id) {
+        DynamicTest.dynamicTest("${guard.id}: the real tree passes") {
             val found = guard.findings(repo)
             assertTrue(found.isEmpty(), "${guard.id}: ${guard.rule}\n${describe(found)}")
         }
@@ -60,7 +60,7 @@ class GuardRegistryTest {
 
     @TestFactory
     fun armingIsHonest(): List<DynamicTest> = Guards.all.map { guard ->
-        DynamicTest.dynamicTest(guard.id) {
+        DynamicTest.dynamicTest("${guard.id}: arming is honest") {
             if (guard.armed) {
                 assertTrue(guard.floor >= 1, "${guard.id} is armed with floor ${guard.floor}")
                 val population = guard.population(repo)

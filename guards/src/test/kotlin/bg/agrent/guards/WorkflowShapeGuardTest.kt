@@ -4,7 +4,10 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
-/** Break that proves it can fail: accept `@v4` as pinned, and the unpinned case finds one, not two. */
+/**
+ * Break that proves it can fail: accept `@v4` as pinned. Counting findings alone missed that break
+ * (measured: a missing version comment stood in for the missing pin), so each case names its finding.
+ */
 class WorkflowShapeGuardTest {
 
     @Test
@@ -15,6 +18,17 @@ class WorkflowShapeGuardTest {
                 "name: x\non: push\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n",
         )
         assertEquals(2, found.size, GuardTesting.describe(found))
+        assertTrue(found.any { it.message.contains("not pinned to a full commit SHA") }, GuardTesting.describe(found))
+        assertTrue(found.any { it.message.contains("no top-level permissions") }, GuardTesting.describe(found))
+    }
+
+    @Test
+    fun aTagWithAVersionCommentIsStillUnpinned() {
+        val found = GuardTesting.findings(
+            WorkflowShapeGuard,
+            ".github/workflows/x.yml" to "permissions:\n  contents: read\nsteps:\n  - uses: actions/checkout@v4 # v4\n",
+        )
+        assertEquals(listOf("actions/checkout@v4 is not pinned to a full commit SHA"), found.map { it.message })
     }
 
     @Test
