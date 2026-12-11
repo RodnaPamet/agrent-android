@@ -1,0 +1,6 @@
+package bg.agrent.app
+
+@Composable
+fun F() {
+    ModalBottomSheet(onDismissRequest = {}) { }
+}

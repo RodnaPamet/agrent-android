@@ -1,0 +1,3 @@
+package bg.agrent.core.wire
+
+fun raw(lot: Lot) = lot.commodity

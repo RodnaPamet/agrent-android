@@ -1,0 +1,4 @@
+package bg.agrent.app
+
+// a · in a comment
+val s = MetaSeparator.join("a", "b")

@@ -1,0 +1,7 @@
+package bg.agrent.app
+
+@Composable
+fun F() {
+    // Scaffold( would fail; PageScaffold does not.
+    PageScaffold(title = "x") { }
+}

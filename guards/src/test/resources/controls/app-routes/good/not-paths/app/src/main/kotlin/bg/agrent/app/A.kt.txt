@@ -1,0 +1,4 @@
+package bg.agrent.app
+
+val uri = "${BuildConfig.AUTH_SCHEME}://auth/callback"
+fun count(n: Int, m: Int) = "$n of $m"

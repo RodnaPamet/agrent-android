@@ -1,0 +1,4 @@
+package bg.agrent.app
+
+// SimpleDateFormat and Locale.getDefault() are named here, in a comment.
+val s = "Locale.getDefault() in a string is text"

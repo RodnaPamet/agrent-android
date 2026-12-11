@@ -1,0 +1,4 @@
+package bg.agrent.app
+
+// Color.Red would fail; the theme does not.
+val c = AgrentTheme.colors.primary

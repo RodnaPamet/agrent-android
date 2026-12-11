@@ -1,0 +1,7 @@
+package bg.agrent.app
+
+@Composable
+fun F(v: String) {
+    FieldRow(value = v)
+    MenuPicker(options = emptyList())
+}

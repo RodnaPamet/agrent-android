@@ -1,0 +1,7 @@
+package bg.agrent.app
+
+@Composable
+fun F() {
+    Scaffold { }
+    Scaffold(topBar = {}) { }
+}

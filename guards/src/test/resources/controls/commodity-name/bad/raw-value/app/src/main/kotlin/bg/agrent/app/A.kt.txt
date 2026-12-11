@@ -1,0 +1,3 @@
+package bg.agrent.app
+
+fun label(lot: Lot) = lot.commodity

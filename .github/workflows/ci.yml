@@ -40,6 +40,23 @@ jobs:
         run: scripts/check.sh --self-test
       - name: Test count self-test
         run: python3 scripts/test-count.py --self-test
+      - name: Route drift self-test
+        run: python3 scripts/routes-drift.py --self-test
+
+      # The house rules as code (:guards, P0.2b). A guard needs only a JVM: no Android SDK step, no
+      # Java 21 (that is Robolectric's), so this job stays the fast one.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Point Gradle at the JDK
+        run: |
+          mkdir -p ~/.gradle
+          echo "org.gradle.java.installations.fromEnv=JAVA_HOME_17_X64" >> ~/.gradle/gradle.properties
+          echo "org.gradle.java.installations.auto-download=false" >> ~/.gradle/gradle.properties
+      - uses: gradle/actions/setup-gradle@9de80aa3c95575db3e2f0b073e31fbed0151b9b6 # v6.5.0
+      - name: House guards
+        run: ./gradlew --no-daemon :guards:test
 
   test:
     name: Build and test

@@ -1,0 +1,4 @@
+<resources>
+    <!-- a &#183; in a comment -->
+    <string name="m">a</string>
+</resources>

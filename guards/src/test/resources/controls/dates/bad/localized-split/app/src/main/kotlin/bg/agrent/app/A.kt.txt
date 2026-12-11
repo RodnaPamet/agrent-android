@@ -1,0 +1,4 @@
+package bg.agrent.app
+
+val f = java.time.format.DateTimeFormatter
+    .ofLocalizedDate(java.time.format.FormatStyle.LONG)

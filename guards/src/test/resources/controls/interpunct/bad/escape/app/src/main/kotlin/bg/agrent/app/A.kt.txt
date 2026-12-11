@@ -1,0 +1,3 @@
+package bg.agrent.app
+
+val s = "a \u00B7 b"
