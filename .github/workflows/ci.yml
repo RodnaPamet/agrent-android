@@ -32,7 +32,7 @@ jobs:
 
       # The wrapper jar is executable code fetched by every build; a tampered one runs on every runner
       # and every laptop. Validated on every run, against Gradle's published checksums.
-      - uses: gradle/actions/wrapper-validation@9de80aa3c95575db3e2f0b073e31fbed0151b9b6 # v6.5.0
+      - uses: gradle/actions/wrapper-validation@1c69ac87f9c5ce976ebcc5b7c5d8e7e85dba8d46 # v6.5.0
 
       # The gates prove they can see their own subject before anything trusts them (agrent-ios: a
       # warning grep that was lowercase-only once let a warning through).
@@ -54,7 +54,7 @@ jobs:
           mkdir -p ~/.gradle
           echo "org.gradle.java.installations.fromEnv=JAVA_HOME_17_X64" >> ~/.gradle/gradle.properties
           echo "org.gradle.java.installations.auto-download=false" >> ~/.gradle/gradle.properties
-      - uses: gradle/actions/setup-gradle@9de80aa3c95575db3e2f0b073e31fbed0151b9b6 # v6.5.0
+      - uses: gradle/actions/setup-gradle@1c69ac87f9c5ce976ebcc5b7c5d8e7e85dba8d46 # v6.5.0
       - name: House guards
         run: ./gradlew --no-daemon :guards:test
 
@@ -78,7 +78,7 @@ jobs:
           echo "org.gradle.java.installations.fromEnv=JAVA_HOME_17_X64,JAVA_HOME_21_X64" >> ~/.gradle/gradle.properties
           echo "org.gradle.java.installations.auto-download=false" >> ~/.gradle/gradle.properties
 
-      - uses: gradle/actions/setup-gradle@9de80aa3c95575db3e2f0b073e31fbed0151b9b6 # v6.5.0
+      - uses: gradle/actions/setup-gradle@1c69ac87f9c5ce976ebcc5b7c5d8e7e85dba8d46 # v6.5.0
 
       # compileSdk is 37.2 (current stable AndroidX requires it); the runner image may not carry it.
       - name: Android SDK platform
